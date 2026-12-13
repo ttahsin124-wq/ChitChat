@@ -80,7 +80,10 @@ class Bridge(BaseHTTPRequestHandler):
         sock = None
         try:
             sock = TLS.wrap_socket(socket.create_connection(SERVER, timeout=5))
-            sock.sendall((json.dumps({"type": "nick", "name": str(body.get("name", ""))}) + "\n").encode())
+            hello = {"type": "register" if body.get("register") else "login",
+                     "email": str(body.get("email", "")), "password": str(body.get("password", "")),
+                     "name": str(body.get("name", ""))}
+            sock.sendall((json.dumps(hello) + "\n").encode())
             lines = sock.makefile("rb")
             first = json.loads(lines.readline() or b"{}")
         except ssl.SSLCertVerificationError:

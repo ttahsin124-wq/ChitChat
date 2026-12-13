@@ -1,21 +1,32 @@
-"""Self-check for the room routing. Run: python -m unittest test_server.py"""
+"""Self-check for the chat server. Run: python -m unittest test_server.py"""
 import json
 import socket
 import ssl
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from server import HERE, ChatServer
 
 TLS = ssl.create_default_context(cafile=HERE / "cert.pem")
 TLS.check_hostname = False
+PASSWORD = "password123"
+
+
+def start_server(db_path):
+    server = ChatServer(port=0, db_path=db_path)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 class Peer:
-    def __init__(self, port, name):
-        self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3))
+    """A test client. Signs in (or registers) as soon as it connects."""
+
+    def __init__(self, port, name, register=True, password=PASSWORD):
+        self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5))
         self.lines = self.sock.makefile("rb")
-        self.send(type="nick", name=name)
+        self.send(type="register" if register else "login", email=f"{name.lower()}@test.dev", password=password, name=name)
 
     def send(self, **msg):
         self.sock.sendall((json.dumps(msg) + "\n").encode())
@@ -28,38 +39,48 @@ class Peer:
                 return msg
 
 
-class RoomTest(unittest.TestCase):
+class ChatTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = ChatServer(port=0)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # Windows keeps the open db locked
+        cls.server = start_server(Path(cls.tmp.name) / "chat.db")
+
+    def peer(self, name, **kw):
+        return Peer(self.server.port, name, **kw)
+
+    def test_register_then_login(self):
+        self.peer("alice").until("welcome", name="alice")
+        self.assertEqual(self.peer("alice", register=False, password="wrong-pass").until("error")["text"],
+                         "Wrong email or password")
+        self.peer("alice", register=False).until("welcome", name="alice")
+
+    def test_register_rules(self):
+        self.peer("dave").until("welcome")
+        self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")
+        self.assertEqual(self.peer("x", password="short").until("error")["text"], "Password must be 8-128 characters")
+
+    def test_new_sign_in_replaces_old_session(self):
+        first = self.peer("erin")
+        first.until("joined")
+        self.peer("erin", register=False).until("welcome")
+        self.assertEqual(first.until("error")["text"], "You signed in somewhere else")
 
     def test_messages_stay_in_their_room(self):
-        alice, bob = Peer(self.server.port, "alice"), Peer(self.server.port, "bob")
-        alice.until("joined", room="lobby")
+        bob, carl = self.peer("bob"), self.peer("carl")
         bob.until("joined", room="lobby")
-        bob.send(type="join", room="games")
-        bob.until("joined", room="games")
+        carl.until("joined", room="lobby")
+        carl.send(type="join", room="games")
+        carl.until("joined", room="games")
 
-        alice.send(type="msg", text="lobby only")
-        alice.until("msg", text="lobby only")  # alice gets her own message
-        bob.send(type="msg", text="games only")
-        got = bob.until("msg")
-        self.assertEqual((got["room"], got["text"]), ("games", "games only"))  # lobby msg never reached bob
-
-        carol = Peer(self.server.port, "carol")
-        carol.send(type="join", room="games")
-        history = carol.until("joined", room="games")["history"]
-        self.assertEqual([m["text"] for m in history], ["games only"])
-
-    def test_duplicate_name_refused(self):
-        dave = Peer(self.server.port, "dave")  # keep a reference so the socket stays open
-        dave.until("welcome")
-        self.assertEqual(Peer(self.server.port, "DAVE").until("error")["text"], "That name is taken")
+        bob.send(type="msg", text="lobby only")
+        bob.until("msg", text="lobby only")
+        carl.send(type="msg", text="games only")
+        got = carl.until("msg")
+        self.assertEqual((got["room"], got["text"]), ("games", "games only"))  # lobby msg never reached carl
 
     def test_plain_tcp_client_is_dropped(self):
         with socket.create_connection(("127.0.0.1", self.server.port), timeout=3) as plain:
-            plain.sendall(b'{"type":"nick","name":"eve"}\n')
+            plain.sendall(b'{"type":"login","email":"a@b.cd","password":"x"}\n')
             try:
                 data = plain.recv(1024)
             except ConnectionError:

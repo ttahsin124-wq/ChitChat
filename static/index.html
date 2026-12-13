@@ -1,309 +1,756 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ChitChat</title>
-<meta name="description" content="ChitChat: multi-room chat over TLS-encrypted TCP sockets.">
-<link rel="icon" href="data:,">
-<script type="importmap">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChitChat</title>
+  <meta name="description" content="ChitChat: multi-room chat over TLS-encrypted TCP sockets.">
+  <link rel="icon" href="data:,">
+  <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
 } }
 </script>
-<style>
-:root { --accent:#aa88ff; --text:#dddddd; --muted:#8a8a8a; --chip:#1c1c1c; --line:#2a2a2a;
-        --mono:"SF Mono","Menlo","Consolas","Liberation Mono",monospace; }
-* { box-sizing:border-box; margin:0; padding:0 }
-html, body { height:100%; overflow:hidden; background:#000 }
-body { color:var(--text); font:13px/1.35 var(--mono); letter-spacing:.02em; text-transform:uppercase }
-[hidden] { display:none !important }
-button, input { font:inherit; color:inherit; letter-spacing:inherit; text-transform:inherit; background:none; border:0 }
-:focus-visible { outline:1px solid var(--accent); outline-offset:3px }
+  <style>
+    :root {
+      --accent: #aa88ff;
+      --text: #dddddd;
+      --muted: #8a8a8a;
+      --chip: #1c1c1c;
+      --line: #2a2a2a;
+      --mono: "SF Mono", "Menlo", "Consolas", "Liberation Mono", monospace;
+    }
 
-#bg { position:fixed; inset:0; width:100%; height:100%; display:block; z-index:0 }
-.ui { position:fixed; inset:0; z-index:1; pointer-events:none }
-.ui > * { position:absolute }
-.blend { mix-blend-mode:plus-lighter }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0
+    }
 
-.brand { top:24px; left:24px; display:flex; gap:14px; align-items:center }
-.brand .name { font-size:20px; color:#fff }
-.brand .sub { font-size:11px; color:var(--muted); margin-top:2px }
-.counter { top:24px; right:24px; width:44px; height:44px; border-radius:50%; border:1px solid var(--line); background:#0a0a0a;
-           display:grid; place-items:center; font-size:14px; color:#fff }
+    html,
+    body {
+      height: 100%;
+      overflow: hidden;
+      background: #000
+    }
 
-.tags { top:120px; left:24px; width:320px; display:flex; flex-wrap:wrap; gap:6px; pointer-events:auto }
-.chip { background:var(--chip); padding:5px 9px; font-size:11px; color:#cfcfcf }
-.chip.me { background:#e6e6e6; color:#000 }
+    body {
+      color: var(--text);
+      font: 13px/1.35 var(--mono);
+      letter-spacing: .02em;
+      text-transform: uppercase
+    }
 
-.list { top:250px; left:24px; bottom:0; width:320px; overflow-y:auto; scrollbar-width:none; pointer-events:auto }
-.list::-webkit-scrollbar { display:none }
-.card { display:block; width:100%; text-align:left; padding:18px 0; border-top:1px solid var(--line); transition:color .3s }
-.card .dots { display:flex; gap:5px; height:10px; align-items:center }
-.card .dots i { width:6px; height:6px; border-radius:50%; background:var(--accent); opacity:.85 }
-.card .dots i.empty { background:none; border:1px solid var(--line) }
-.meta { display:flex; justify-content:space-between; gap:16px; margin-top:10px; font-size:12px; white-space:pre-line }
-.meta span:first-child { color:#fff; transition:color .3s }
-.meta span:last-child { color:var(--muted); text-align:right }
-.card:hover .meta span:first-child, .card.active .meta span:first-child { color:var(--accent) }
-.newroom { display:flex; gap:8px; padding:18px 0 32px; border-top:1px solid var(--line) }
+    [hidden] {
+      display: none !important
+    }
 
-.prompt { display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--line); padding:8px 0 }
-.prompt span { color:var(--accent) }
-.prompt input { flex:1; min-width:0; outline:none; caret-color:var(--accent); text-transform:none }
-.prompt input::placeholder { color:var(--muted); text-transform:uppercase }
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+      letter-spacing: inherit;
+      text-transform: inherit;
+      background: none;
+      border: 0
+    }
 
-.about { right:90px; top:50%; transform:translateY(-50%); width:380px; max-height:min(72vh,660px); display:flex; flex-direction:column;
-         pointer-events:auto; padding:20px; background:rgba(0,0,0,.42); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px) }
-.about h2 { font-size:13px; font-weight:400; color:var(--accent); margin-bottom:1em }
-.about p { text-align:justify; margin-bottom:1em; text-transform:none }
-#loginError { color:#ff8fa3; min-height:1.35em; margin-top:1em }
-#chatView { display:flex; flex-direction:column; min-height:0; flex:1 }
-#messages { list-style:none; flex:1; min-height:240px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; margin-bottom:12px }
-#messages li { padding:7px 0; animation:in .35s ease-out }
-.who { color:#fff } .mine .who { color:var(--accent) }
-.time { color:var(--muted); margin-left:8px; font-size:11px }
-.text { display:block; text-transform:none; color:var(--text); overflow-wrap:anywhere; margin-top:2px }
-.sys { color:var(--muted); font-size:11px } .sys.err { color:#ff8fa3 }
-@keyframes in { from { opacity:0; transform:translateY(6px); filter:blur(3px) } }
+    :focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: 3px
+    }
 
-/* custom cursor: dot snaps to the pointer, ring trails behind and stretches with speed */
-html.fancy, html.fancy * { cursor:none !important }
-.cursor { position:fixed; left:0; top:0; z-index:20; pointer-events:none; opacity:0; transition:opacity .3s }
-.cursor.on { opacity:1 }
-.ring { position:absolute; left:0; top:0; width:34px; height:34px; border:1px solid var(--accent); border-radius:50%;
-        transition:width .25s, height .25s, background-color .25s, border-radius .25s }
-.cursor[data-mode="link"] .ring { width:66px; height:66px; background-color:rgba(170,136,255,.14) }
-.cursor[data-mode="text"] .ring { width:3px; height:22px; border-radius:2px; border:0; background-color:var(--accent) }
-.cursor.press .ring { animation:press .45s ease-out }
-@keyframes press { 40% { width:18px; height:18px; background-color:rgba(170,136,255,.5) } }
-.cursor .label { position:absolute; transform:translate(-50%,-50%); font-size:10px; color:#fff; opacity:0; transition:opacity .2s; white-space:nowrap }
-.cursor[data-mode="link"] .label { opacity:1 }
-.dot { position:fixed; left:-3px; top:-3px; width:6px; height:6px; border-radius:50%; background:#fff; mix-blend-mode:difference;
-       z-index:21; pointer-events:none; opacity:0 }
-.cursor.on + .dot { opacity:1 }
+    #bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 0
+    }
 
-@media (max-width:1100px) { .about { right:24px; width:320px } }
-@media (max-width:760px) {
-  .tags { display:none }
-  .list { top:84px; left:16px; right:16px; bottom:auto; width:auto; display:flex; gap:14px; overflow-x:auto }
-  .card { width:auto; flex:none; padding:8px 0; border-top:0 } .card .dots, .newroom { display:none }
-  .about { left:16px; right:16px; bottom:16px; top:auto; width:auto; transform:none; max-height:62vh }
-  .about p { text-align:left }
-}
-@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important } }
-</style>
+    .ui {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none
+    }
+
+    .ui>* {
+      position: absolute
+    }
+
+    .blend {
+      mix-blend-mode: plus-lighter
+    }
+
+    .brand {
+      top: 24px;
+      left: 24px;
+      display: flex;
+      gap: 14px;
+      align-items: center
+    }
+
+    .brand .name {
+      font-size: 20px;
+      color: #fff
+    }
+
+    .brand .sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px
+    }
+
+    .counter {
+      top: 24px;
+      right: 24px;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 1px solid var(--line);
+      background: #0a0a0a;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      color: #fff
+    }
+
+    .tags {
+      top: 120px;
+      left: 24px;
+      width: 320px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      pointer-events: auto
+    }
+
+    .chip {
+      background: var(--chip);
+      padding: 5px 9px;
+      font-size: 11px;
+      color: #cfcfcf
+    }
+
+    .chip.me {
+      background: #e6e6e6;
+      color: #000
+    }
+
+    .list {
+      top: 250px;
+      left: 24px;
+      bottom: 0;
+      width: 320px;
+      overflow-y: auto;
+      scrollbar-width: none;
+      pointer-events: auto
+    }
+
+    .list::-webkit-scrollbar {
+      display: none
+    }
+
+    .card {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 18px 0;
+      border-top: 1px solid var(--line);
+      transition: color .3s
+    }
+
+    .card .dots {
+      display: flex;
+      gap: 5px;
+      height: 10px;
+      align-items: center
+    }
+
+    .card .dots i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      opacity: .85
+    }
+
+    .card .dots i.empty {
+      background: none;
+      border: 1px solid var(--line)
+    }
+
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 10px;
+      font-size: 12px;
+      white-space: pre-line
+    }
+
+    .meta span:first-child {
+      color: #fff;
+      transition: color .3s
+    }
+
+    .meta span:last-child {
+      color: var(--muted);
+      text-align: right
+    }
+
+    .card:hover .meta span:first-child,
+    .card.active .meta span:first-child {
+      color: var(--accent)
+    }
+
+    .newroom {
+      display: flex;
+      gap: 8px;
+      padding: 18px 0 32px;
+      border-top: 1px solid var(--line)
+    }
+
+    .prompt {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      padding: 8px 0
+    }
+
+    .prompt span {
+      color: var(--accent)
+    }
+
+    .prompt input {
+      flex: 1;
+      min-width: 0;
+      outline: none;
+      caret-color: var(--accent);
+      text-transform: none
+    }
+
+    .prompt input::placeholder {
+      color: var(--muted);
+      text-transform: uppercase
+    }
+
+    .about {
+      right: 90px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 380px;
+      max-height: min(72vh, 660px);
+      display: flex;
+      flex-direction: column;
+      pointer-events: auto;
+      padding: 20px;
+      background: rgba(0, 0, 0, .42);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px)
+    }
+
+    .about h2 {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--accent);
+      margin-bottom: 1em
+    }
+
+    .about p {
+      text-align: justify;
+      margin-bottom: 1em;
+      text-transform: none
+    }
+
+    #loginError {
+      color: #ff8fa3;
+      min-height: 1.35em;
+      margin-top: 1em;
+      text-transform: none
+    }
+
+    .action {
+      margin-top: 16px;
+      background: #e6e6e6;
+      color: #000;
+      padding: 7px 12px;
+      font-size: 11px;
+      transition: opacity .3s
+    }
+
+    .link {
+      color: var(--muted);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font-size: 11px;
+      transition: opacity .3s
+    }
+
+    .action:hover,
+    .link:hover {
+      opacity: .7
+    }
+
+    #chatView {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1
+    }
+
+    #messages {
+      list-style: none;
+      flex: 1;
+      min-height: 240px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+      margin-bottom: 12px
+    }
+
+    #messages li {
+      padding: 7px 0;
+      animation: in .35s ease-out
+    }
+
+    .who {
+      color: #fff
+    }
+
+    .mine .who {
+      color: var(--accent)
+    }
+
+    .time {
+      color: var(--muted);
+      margin-left: 8px;
+      font-size: 11px
+    }
+
+    .text {
+      display: block;
+      text-transform: none;
+      color: var(--text);
+      overflow-wrap: anywhere;
+      margin-top: 2px
+    }
+
+    .sys {
+      color: var(--muted);
+      font-size: 11px
+    }
+
+    .sys.err {
+      color: #ff8fa3
+    }
+
+    @keyframes in {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+        filter: blur(3px)
+      }
+    }
+
+    /* custom cursor: dot snaps to the pointer, ring trails behind and stretches with speed */
+    html.fancy,
+    html.fancy * {
+      cursor: none !important
+    }
+
+    .cursor {
+      position: fixed;
+      left: 0;
+      top: 0;
+      z-index: 20;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity .3s
+    }
+
+    .cursor.on {
+      opacity: 1
+    }
+
+    .ring {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 34px;
+      height: 34px;
+      border: 1px solid var(--accent);
+      border-radius: 50%;
+      transition: width .25s, height .25s, background-color .25s, border-radius .25s
+    }
+
+    .cursor[data-mode="link"] .ring {
+      width: 66px;
+      height: 66px;
+      background-color: rgba(170, 136, 255, .14)
+    }
+
+    .cursor[data-mode="text"] .ring {
+      width: 3px;
+      height: 22px;
+      border-radius: 2px;
+      border: 0;
+      background-color: var(--accent)
+    }
+
+    .cursor.press .ring {
+      animation: press .45s ease-out
+    }
+
+    @keyframes press {
+      40% {
+        width: 18px;
+        height: 18px;
+        background-color: rgba(170, 136, 255, .5)
+      }
+    }
+
+    .cursor .label {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      font-size: 10px;
+      color: #fff;
+      opacity: 0;
+      transition: opacity .2s;
+      white-space: nowrap
+    }
+
+    .cursor[data-mode="link"] .label {
+      opacity: 1
+    }
+
+    .dot {
+      position: fixed;
+      left: -3px;
+      top: -3px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #fff;
+      mix-blend-mode: difference;
+      z-index: 21;
+      pointer-events: none;
+      opacity: 0
+    }
+
+    .cursor.on+.dot {
+      opacity: 1
+    }
+
+    @media (max-width:1100px) {
+      .about {
+        right: 24px;
+        width: 320px
+      }
+    }
+
+    @media (max-width:760px) {
+      .tags {
+        display: none
+      }
+
+      .list {
+        top: 84px;
+        left: 16px;
+        right: 16px;
+        bottom: auto;
+        width: auto;
+        display: flex;
+        gap: 14px;
+        overflow-x: auto
+      }
+
+      .card {
+        width: auto;
+        flex: none;
+        padding: 8px 0;
+        border-top: 0
+      }
+
+      .card .dots,
+      .newroom {
+        display: none
+      }
+
+      .about {
+        left: 16px;
+        right: 16px;
+        bottom: 16px;
+        top: auto;
+        width: auto;
+        transform: none;
+        max-height: 62vh
+      }
+
+      .about p {
+        text-align: left
+      }
+    }
+
+    @media (prefers-reduced-motion:reduce) {
+      * {
+        animation: none !important;
+        transition: none !important
+      }
+    }
+  </style>
 </head>
+
 <body>
-<canvas id="bg" aria-hidden="true"></canvas>
+  <canvas id="bg" aria-hidden="true"></canvas>
 
-<div class="ui">
-  <header class="brand blend">
-    <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-      <circle cx="20" cy="20" r="18.5" fill="none" stroke="#fff" stroke-width="1.6"/>
-      <polygon id="star" fill="#fff"/>
-    </svg>
-    <div><div class="name">CHITCHAT</div><div class="sub">Multi-room TCP chat</div></div>
-  </header>
-  <div class="counter" id="counter" title="People in this room">00</div>
+  <div class="ui">
+    <header class="brand blend">
+      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="20" cy="20" r="18.5" fill="none" stroke="#fff" stroke-width="1.6" />
+        <polygon id="star" fill="#fff" />
+      </svg>
+      <div>
+        <div class="name">CHITCHAT</div>
+        <div class="sub">Multi-room TCP chat</div>
+      </div>
+    </header>
+    <div class="counter" id="counter" title="People in this room">00</div>
 
-  <nav class="tags" id="users" aria-label="People in this room" hidden></nav>
+    <nav class="tags" id="users" aria-label="People in this room" hidden></nav>
 
-  <div class="list" id="list" hidden>
-    <div id="rooms"></div>
-    <form class="newroom prompt" id="newRoom">
-      <span>+</span><input id="roomInput" maxlength="20" placeholder="new room" aria-label="New room name" autocomplete="off">
-    </form>
+    <div class="list" id="list" hidden>
+      <div id="rooms"></div>
+      <form class="newroom prompt" id="newRoom">
+        <span>+</span><input id="roomInput" maxlength="20" placeholder="new room" aria-label="New room name"
+          autocomplete="off">
+      </form>
+    </div>
+
+    <section class="about" id="panel">
+      <div id="loginView">
+        <h2 class="blend" id="authTitle">[sign in]</h2>
+        <p>Sign in with your email and password. Every message travels to the server over TLS-encrypted TCP.</p>
+        <form id="loginForm">
+          <label class="prompt" id="nameRow" hidden><span>&gt;</span><input id="nameInput" maxlength="16"
+              placeholder="display name" aria-label="Display name" autocomplete="nickname"></label>
+          <label class="prompt"><span>@</span><input id="emailInput" type="email" maxlength="254" placeholder="email"
+              aria-label="Email" autocomplete="email" required autofocus></label>
+          <label class="prompt"><span>*</span><input id="passInput" type="password" maxlength="128"
+              placeholder="password" aria-label="Password" autocomplete="current-password" required></label>
+          <button class="action" id="authSubmit">sign in -&gt;</button>
+        </form>
+        <p id="loginError" role="alert"></p>
+        <button type="button" class="link" id="authSwitch">No account? Create one</button>
+      </div>
+      <div id="chatView" hidden>
+        <h2 class="blend" id="roomName">[#lobby]</h2>
+        <ol id="messages" aria-live="polite"></ol>
+        <form id="sendForm" class="prompt">
+          <span>&gt;</span><input id="msgInput" maxlength="500" placeholder="message" aria-label="Message"
+            autocomplete="off">
+        </form>
+      </div>
+    </section>
   </div>
 
-  <section class="about" id="panel">
-    <div id="loginView">
-      <h2 class="blend">[enter]</h2>
-      <p>Pick a name to join the rooms. Every message travels to the server over TLS-encrypted TCP.</p>
-      <form id="loginForm" class="prompt">
-        <span>&gt;</span><input id="nameInput" maxlength="16" placeholder="your name" aria-label="Your name" autocomplete="off" required autofocus>
-      </form>
-      <p id="loginError" role="alert"></p>
-    </div>
-    <div id="chatView" hidden>
-      <h2 class="blend" id="roomName">[#lobby]</h2>
-      <ol id="messages" aria-live="polite"></ol>
-      <form id="sendForm" class="prompt">
-        <span>&gt;</span><input id="msgInput" maxlength="500" placeholder="message" aria-label="Message" autocomplete="off">
-      </form>
-    </div>
-  </section>
-</div>
+  <div class="cursor" id="cursor" aria-hidden="true">
+    <div class="ring" id="ring"></div>
+    <div class="label" id="cursorLabel"></div>
+  </div>
+  <div class="dot" id="dot" aria-hidden="true"></div>
 
-<div class="cursor" id="cursor" aria-hidden="true"><div class="ring" id="ring"></div><div class="label" id="cursorLabel"></div></div>
-<div class="dot" id="dot" aria-hidden="true"></div>
+  <script type="module">
+    const $ = id => document.getElementById(id);
+    const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text ?? '' });
+    const pad = n => String(n).padStart(2, '0');
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let sid = null, me = null, current = null, rooms = {};
+    const fx = { burst() { } }; // replaced by the particle scene once it loads
 
-<script type="module">
-const $ = id => document.getElementById(id);
-const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text ?? '' });
-const pad = n => String(n).padStart(2, '0');
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let sid = null, me = null, current = null, rooms = {};
-const fx = { burst() {} }; // replaced by the particle scene once it loads
+    // 8-point star inside the brand mark
+    $('star').setAttribute('points', Array.from({ length: 16 }, (_, i) => {
+      const r = i % 2 ? 3.6 : 9.5, a = i * Math.PI / 8 - Math.PI / 2;
+      return `${(20 + r * Math.cos(a)).toFixed(2)},${(20 + r * Math.sin(a)).toFixed(2)}`;
+    }).join(' '));
 
-// 8-point star inside the brand mark
-$('star').setAttribute('points', Array.from({ length: 16 }, (_, i) => {
-  const r = i % 2 ? 3.6 : 9.5, a = i * Math.PI / 8 - Math.PI / 2;
-  return `${(20 + r * Math.cos(a)).toFixed(2)},${(20 + r * Math.sin(a)).toFixed(2)}`;
-}).join(' '));
+    // ---------------- chat ----------------
+    async function post(path, body) {
+      const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Request failed');
+      return r.status === 204 ? null : r.json();
+    }
+    const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
+    const join = room => room && room !== current && send({ type: 'join', room });
 
-// ---------------- chat ----------------
-async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Request failed');
-  return r.status === 204 ? null : r.json();
-}
-const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
-const join = room => room && room !== current && send({ type: 'join', room });
+    // one form for both: "create account" mode just shows the name field
+    let registering = false;
+    $('authSwitch').onclick = () => {
+      registering = !registering;
+      $('nameRow').hidden = !registering;
+      $('nameInput').required = registering;
+      $('authTitle').textContent = registering ? '[create account]' : '[sign in]';
+      $('authSubmit').textContent = registering ? 'create account ->' : 'sign in ->';
+      $('authSwitch').textContent = registering ? 'Have an account? Sign in' : 'No account? Create one';
+      $('passInput').autocomplete = registering ? 'new-password' : 'current-password';
+      $('loginError').textContent = '';
+    };
 
-$('loginForm').onsubmit = async e => {
-  e.preventDefault();
-  $('loginError').textContent = '';
-  try {
-    ({ sid, name: me } = await post('/login', { name: $('nameInput').value.trim() }));
-  } catch (err) { $('loginError').textContent = err.message; return; }
-  $('loginView').hidden = true;
-  $('chatView').hidden = $('list').hidden = $('users').hidden = false;
-  const es = new EventSource('/events?sid=' + sid);
-  es.onmessage = ev => handle(JSON.parse(ev.data));
-  es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };
-  addEventListener('pagehide', () => navigator.sendBeacon('/logout?sid=' + sid));
-};
+    $('loginForm').onsubmit = async e => {
+      e.preventDefault();
+      $('loginError').textContent = '';
+      $('authSubmit').disabled = true;
+      try {
+        ({ sid, name: me } = await post('/login', {
+          register: registering, name: $('nameInput').value.trim(),
+          email: $('emailInput').value.trim(), password: $('passInput').value,
+        }));
+      } catch (err) { $('loginError').textContent = err.message; return; }
+      finally { $('authSubmit').disabled = false; }
+      $('passInput').value = '';
+      $('loginView').hidden = true;
+      $('chatView').hidden = $('list').hidden = $('users').hidden = false;
+      const es = new EventSource('/events?sid=' + sid);
+      es.onmessage = ev => handle(JSON.parse(ev.data));
+      es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };
+      addEventListener('pagehide', () => navigator.sendBeacon('/logout?sid=' + sid));
+    };
 
-function handle(m) {
-  if (m.type === 'rooms') {
-    rooms = m.rooms; renderRooms();
-  } else if (m.type === 'joined') {
-    current = m.room;
-    $('roomName').textContent = `[#${m.room}]`;
-    $('messages').replaceChildren();
-    m.history.forEach(addMsg);
-    renderRooms(); fx.burst(1.4);
-    $('msgInput').focus();
-  } else if (m.type === 'msg' && m.room === current) {
-    addMsg(m);
-    if (m.from !== me) fx.burst(.5);
-  } else if (m.type === 'system' && m.room === current) {
-    note(m.text);
-    renderUsers(m.users);
-  } else if (m.type === 'error') {
-    note(m.text, true);
-  }
-}
+    function handle(m) {
+      if (m.type === 'rooms') {
+        rooms = m.rooms; renderRooms();
+      } else if (m.type === 'joined') {
+        current = m.room;
+        $('roomName').textContent = `[#${m.room}]`;
+        $('messages').replaceChildren();
+        m.history.forEach(addMsg);
+        renderRooms(); fx.burst(1.4);
+        $('msgInput').focus();
+      } else if (m.type === 'msg' && m.room === current) {
+        addMsg(m);
+        if (m.from !== me) fx.burst(.5);
+      } else if (m.type === 'system' && m.room === current) {
+        note(m.text);
+        renderUsers(m.users);
+      } else if (m.type === 'error') {
+        note(m.text, true);
+      }
+    }
 
-function push(li) {
-  const box = $('messages');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  box.append(li);
-  if (atBottom) box.scrollTop = box.scrollHeight;
-}
-function addMsg(m) {
-  const li = el('li', m.from === me ? 'mine' : '');
-  const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  li.append(el('span', 'who', m.from), el('span', 'time', time), el('span', 'text', m.text));
-  push(li);
-}
-const note = (text, err) => push(el('li', 'sys' + (err ? ' err' : ''), '— ' + text));
+    function push(li) {
+      const box = $('messages');
+      const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      box.append(li);
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    }
+    function addMsg(m) {
+      const li = el('li', m.from === me ? 'mine' : '');
+      const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      li.append(el('span', 'who', m.from), el('span', 'time', time), el('span', 'text', m.text));
+      push(li);
+    }
+    const note = (text, err) => push(el('li', 'sys' + (err ? ' err' : ''), '— ' + text));
 
-function renderUsers(users) {
-  $('counter').textContent = pad(users.length);
-  const others = users.filter(u => u !== me);
-  $('users').replaceChildren(el('span', 'chip me', me), ...others.map(u => el('span', 'chip', u)));
-}
-function renderRooms() {
-  $('rooms').replaceChildren(...Object.entries(rooms).map(([name, n]) => {
-    const here = name === current;
-    const card = el('button', 'card' + (here ? ' active' : ''));
-    card.type = 'button';
-    card.dataset.cursor = here ? 'here' : 'join';
-    card.setAttribute('aria-label', `${name}, ${n} online${here ? ', current room' : ''}`);
-    const dots = el('div', 'dots');
-    for (let i = 0; i < Math.max(n, 1) && i < 12; i++) dots.append(el('i', n ? '' : 'empty'));
-    const meta = el('div', 'meta');
-    meta.append(el('span', '', `#${name}\nroom`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
-    card.append(dots, meta);
-    card.onclick = () => join(name);
-    return card;
-  }));
-}
+    function renderUsers(users) {
+      $('counter').textContent = pad(users.length);
+      const others = users.filter(u => u !== me);
+      $('users').replaceChildren(el('span', 'chip me', me), ...others.map(u => el('span', 'chip', u)));
+    }
+    function renderRooms() {
+      $('rooms').replaceChildren(...Object.entries(rooms).map(([name, n]) => {
+        const here = name === current;
+        const card = el('button', 'card' + (here ? ' active' : ''));
+        card.type = 'button';
+        card.dataset.cursor = here ? 'here' : 'join';
+        card.setAttribute('aria-label', `${name}, ${n} online${here ? ', current room' : ''}`);
+        const dots = el('div', 'dots');
+        for (let i = 0; i < Math.max(n, 1) && i < 12; i++) dots.append(el('i', n ? '' : 'empty'));
+        const meta = el('div', 'meta');
+        meta.append(el('span', '', `#${name}\nroom`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
+        card.append(dots, meta);
+        card.onclick = () => join(name);
+        return card;
+      }));
+    }
 
-$('sendForm').onsubmit = e => {
-  e.preventDefault();
-  const text = $('msgInput').value.trim();
-  $('msgInput').value = '';
-  if (text) send({ type: 'msg', text });
-};
-$('newRoom').onsubmit = e => {
-  e.preventDefault();
-  join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'));
-  $('roomInput').value = '';
-};
+    $('sendForm').onsubmit = e => {
+      e.preventDefault();
+      const text = $('msgInput').value.trim();
+      $('msgInput').value = '';
+      if (text) send({ type: 'msg', text });
+    };
+    $('newRoom').onsubmit = e => {
+      e.preventDefault();
+      join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'));
+      $('roomInput').value = '';
+    };
 
-// ---------------- pointer (shared by cursor, fluid and camera) ----------------
-const pointer = { x: innerWidth / 2, y: innerHeight / 2, px: innerWidth / 2, py: innerHeight / 2, moved: false };
-addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.moved = true; });
+    // ---------------- pointer (shared by cursor, fluid and camera) ----------------
+    const pointer = { x: innerWidth / 2, y: innerHeight / 2, px: innerWidth / 2, py: innerHeight / 2, moved: false };
+    addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.moved = true; });
 
-if (matchMedia('(pointer: fine)').matches) {
-  document.documentElement.classList.add('fancy');
-  const cur = $('cursor'), ring = $('ring'), dot = $('dot'), label = $('cursorLabel');
-  let rx = pointer.x, ry = pointer.y;
-  addEventListener('pointermove', e => {
-    cur.classList.add('on');
-    dot.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
-    const t = e.target.closest?.('input, button, a');
-    cur.dataset.mode = !t ? '' : t.matches('input') ? 'text' : 'link';
-    label.textContent = t?.dataset.cursor || '';
-  });
-  document.documentElement.addEventListener('pointerleave', () => cur.classList.remove('on'));
-  addEventListener('pointerdown', () => { cur.classList.remove('press'); void cur.offsetWidth; cur.classList.add('press'); });
-  (function follow() {
-    rx += (pointer.x - rx) * .18; ry += (pointer.y - ry) * .18;
-    const dx = pointer.x - rx, dy = pointer.y - ry;
-    const stretch = cur.dataset.mode ? 0 : Math.min(Math.hypot(dx, dy) / 70, .9);
-    cur.style.transform = `translate(${rx}px,${ry}px)`;
-    ring.style.transform = `translate(-50%,-50%) rotate(${Math.atan2(dy, dx)}rad) scale(${1 + stretch},${1 - stretch * .45})`;
-    requestAnimationFrame(follow);
-  })();
-}
+    if (matchMedia('(pointer: fine)').matches) {
+      document.documentElement.classList.add('fancy');
+      const cur = $('cursor'), ring = $('ring'), dot = $('dot'), label = $('cursorLabel');
+      let rx = pointer.x, ry = pointer.y;
+      addEventListener('pointermove', e => {
+        cur.classList.add('on');
+        dot.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
+        const t = e.target.closest?.('input, button, a');
+        cur.dataset.mode = !t ? '' : t.matches('input') ? 'text' : 'link';
+        label.textContent = t?.dataset.cursor || '';
+      });
+      document.documentElement.addEventListener('pointerleave', () => cur.classList.remove('on'));
+      addEventListener('pointerdown', () => { cur.classList.remove('press'); void cur.offsetWidth; cur.classList.add('press'); });
+      (function follow() {
+        rx += (pointer.x - rx) * .18; ry += (pointer.y - ry) * .18;
+        const dx = pointer.x - rx, dy = pointer.y - ry;
+        const stretch = cur.dataset.mode ? 0 : Math.min(Math.hypot(dx, dy) / 70, .9);
+        cur.style.transform = `translate(${rx}px,${ry}px)`;
+        ring.style.transform = `translate(-50%,-50%) rotate(${Math.atan2(dy, dx)}rad) scale(${1 + stretch},${1 - stretch * .45})`;
+        requestAnimationFrame(follow);
+      })();
+    }
 
-// ---------------- particle cloud + cursor fluid. Chat works without it. ----------------
-Promise.all([import('three'), import('three/addons/misc/GPUComputationRenderer.js')])
-  .then(([THREE, { GPUComputationRenderer }]) => initScene(THREE, GPUComputationRenderer))
-  .catch(err => console.warn('3D disabled:', err));
+    // ---------------- particle cloud + cursor fluid. Chat works without it. ----------------
+    Promise.all([import('three'), import('three/addons/misc/GPUComputationRenderer.js')])
+      .then(([THREE, { GPUComputationRenderer }]) => initScene(THREE, GPUComputationRenderer))
+      .catch(err => console.warn('3D disabled:', err));
 
-function initScene(THREE, GPUComputationRenderer) {
-  const canvas = $('bg');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setClearColor(0x000000, 1);
-  renderer.autoClear = false;
+    function initScene(THREE, GPUComputationRenderer) {
+      const canvas = $('bg');
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setClearColor(0x000000, 1);
+      renderer.autoClear = false;
 
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(30, 1, .1, 1000);
-  const base = new THREE.Vector3(-1.17, 0, 6);
-  camera.position.copy(base);
-  const group = new THREE.Group();
-  group.position.set(.343, .16, -1);
-  group.rotation.set(...[-28.4, 390, 4.92].map(THREE.MathUtils.degToRad));
-  group.scale.set(5, 5, 6);
-  scene.add(group);
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(30, 1, .1, 1000);
+      const base = new THREE.Vector3(-1.17, 0, 6);
+      camera.position.copy(base);
+      const group = new THREE.Group();
+      group.position.set(.343, .16, -1);
+      group.rotation.set(...[-28.4, 390, 4.92].map(THREE.MathUtils.degToRad));
+      group.scale.set(5, 5, 6);
+      scene.add(group);
 
-  // ---- fluid: one ping-pong target; RG = velocity, B = density (where the cursor has been) ----
-  const quad = new THREE.PlaneGeometry(2, 2), ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const fullscreenVS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
-  const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
-  let fluidA = new THREE.WebGLRenderTarget(256, 256, rtOpts), fluidB = fluidA.clone();
-  const fluidMat = new THREE.ShaderMaterial({
-    uniforms: { tPrev: { value: null }, uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() },
-                uForce: { value: new THREE.Vector2() }, uRadius: { value: .01 }, uAspect: { value: 1 }, uActive: { value: 0 } },
-    vertexShader: fullscreenVS,
-    fragmentShader: `
+      // ---- fluid: one ping-pong target; RG = velocity, B = density (where the cursor has been) ----
+      const quad = new THREE.PlaneGeometry(2, 2), ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const fullscreenVS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+      const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
+      let fluidA = new THREE.WebGLRenderTarget(256, 256, rtOpts), fluidB = fluidA.clone();
+      const fluidMat = new THREE.ShaderMaterial({
+        uniforms: {
+          tPrev: { value: null }, uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() },
+          uForce: { value: new THREE.Vector2() }, uRadius: { value: .01 }, uAspect: { value: 1 }, uActive: { value: 0 }
+        },
+        vertexShader: fullscreenVS,
+        fragmentShader: `
       uniform sampler2D tPrev; uniform vec2 uA, uB, uForce; uniform float uRadius, uAspect, uActive;
       varying vec2 vUv;
       void main() {
@@ -316,14 +763,14 @@ function initScene(THREE, GPUComputationRenderer) {
         float g = exp(-d * d / (uRadius * uRadius)) * uActive;
         gl_FragColor = vec4(vel + uForce * g, min(dens + g, 1.5), 1.0);
       }`,
-  });
-  const fluidScene = new THREE.Scene(); fluidScene.add(new THREE.Mesh(quad, fluidMat));
+      });
+      const fluidScene = new THREE.Scene(); fluidScene.add(new THREE.Mesh(quad, fluidMat));
 
-  // visible "ink" left by the cursor: tinted by flow direction, faded by density
-  const inkMat = new THREE.ShaderMaterial({
-    uniforms: { tFluid: { value: null } },
-    vertexShader: fullscreenVS,
-    fragmentShader: `
+      // visible "ink" left by the cursor: tinted by flow direction, faded by density
+      const inkMat = new THREE.ShaderMaterial({
+        uniforms: { tFluid: { value: null } },
+        vertexShader: fullscreenVS,
+        fragmentShader: `
       uniform sampler2D tFluid; varying vec2 vUv;
       void main() {
         vec4 f = texture2D(tFluid, vUv);
@@ -332,18 +779,18 @@ function initScene(THREE, GPUComputationRenderer) {
         float a = f.z * smoothstep(0.0, 60.0, length(f.xy)) * 0.22;
         gl_FragColor = vec4(col * a, 1.0);
       }`,
-    blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true,
-  });
-  const inkScene = new THREE.Scene(); inkScene.add(new THREE.Mesh(quad, inkMat));
+        blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true,
+      });
+      const inkScene = new THREE.Scene(); inkScene.add(new THREE.Mesh(quad, inkMat));
 
-  // ---- particle simulation on the GPU ----
-  const SIZE = matchMedia('(max-width: 760px)').matches ? 128 : 512;
-  const gpu = new GPUComputationRenderer(SIZE, SIZE, renderer);
-  const origin = gpu.createTexture();
-  for (let i = 0; i < origin.image.data.length; i += 4) {
-    origin.image.data.set([Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1, 1], i);
-  }
-  const posVar = gpu.addVariable('tPos', `
+      // ---- particle simulation on the GPU ----
+      const SIZE = matchMedia('(max-width: 760px)').matches ? 128 : 512;
+      const gpu = new GPUComputationRenderer(SIZE, SIZE, renderer);
+      const origin = gpu.createTexture();
+      for (let i = 0; i < origin.image.data.length; i += 4) {
+        origin.image.data.set([Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1, 1], i);
+      }
+      const posVar = gpu.addVariable('tPos', `
     uniform sampler2D tOrigin, tFluid;
     uniform float uTime, uHZ, uBurst;
     uniform mat4 uProj, uModel;
@@ -398,33 +845,33 @@ function initScene(THREE, GPUComputationRenderer) {
       pos += normalize(pos + 1e-5) * uBurst * 0.004 * (0.4 + n);        // message / room burst
       gl_FragColor = vec4(pos, 1.0);
     }`, origin);
-  gpu.setVariableDependencies(posVar, [posVar]);
-  const simU = posVar.material.uniforms;
-  Object.assign(simU, {
-    tOrigin: { value: origin }, tFluid: { value: null }, uTime: { value: 0 }, uHZ: { value: 1 }, uBurst: { value: 0 },
-    uProj: { value: new THREE.Matrix4() }, uModel: { value: new THREE.Matrix4() }, uFlow: { value: new THREE.Matrix3() },
-  });
-  const gpuErr = gpu.init();
-  if (gpuErr) throw new Error(gpuErr);
+      gpu.setVariableDependencies(posVar, [posVar]);
+      const simU = posVar.material.uniforms;
+      Object.assign(simU, {
+        tOrigin: { value: origin }, tFluid: { value: null }, uTime: { value: 0 }, uHZ: { value: 1 }, uBurst: { value: 0 },
+        uProj: { value: new THREE.Matrix4() }, uModel: { value: new THREE.Matrix4() }, uFlow: { value: new THREE.Matrix3() },
+      });
+      const gpuErr = gpu.init();
+      if (gpuErr) throw new Error(gpuErr);
 
-  // ---- points ----
-  const N = SIZE * SIZE, ref = new Float32Array(N * 3), rnd = new Float32Array(N * 4);
-  for (let i = 0; i < N; i++) {
-    ref[i * 3] = (i % SIZE + .5) / SIZE; ref[i * 3 + 1] = (Math.floor(i / SIZE) + .5) / SIZE;
-  }
-  for (let i = 0; i < rnd.length; i++) rnd[i] = Math.random();
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(ref, 3));
-  geo.setAttribute('random', new THREE.BufferAttribute(rnd, 4));
+      // ---- points ----
+      const N = SIZE * SIZE, ref = new Float32Array(N * 3), rnd = new Float32Array(N * 4);
+      for (let i = 0; i < N; i++) {
+        ref[i * 3] = (i % SIZE + .5) / SIZE; ref[i * 3 + 1] = (Math.floor(i / SIZE) + .5) / SIZE;
+      }
+      for (let i = 0; i < rnd.length; i++) rnd[i] = Math.random();
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(ref, 3));
+      geo.setAttribute('random', new THREE.BufferAttribute(rnd, 4));
 
-  const mc = Object.assign(document.createElement('canvas'), { width: 64, height: 64 }), g2 = mc.getContext('2d');
-  const grad = g2.createRadialGradient(24, 22, 2, 32, 32, 32);
-  grad.addColorStop(0, '#ffffff'); grad.addColorStop(.45, '#9a9a9a'); grad.addColorStop(1, '#1a1a1a');
-  g2.fillStyle = grad; g2.fillRect(0, 0, 64, 64);
+      const mc = Object.assign(document.createElement('canvas'), { width: 64, height: 64 }), g2 = mc.getContext('2d');
+      const grad = g2.createRadialGradient(24, 22, 2, 32, 32, 32);
+      grad.addColorStop(0, '#ffffff'); grad.addColorStop(.45, '#9a9a9a'); grad.addColorStop(1, '#1a1a1a');
+      g2.fillStyle = grad; g2.fillRect(0, 0, 64, 64);
 
-  const pointsMat = new THREE.ShaderMaterial({
-    uniforms: { tPos: { value: null }, tMatcap: { value: new THREE.CanvasTexture(mc) }, uTime: { value: 0 }, uDPR: { value: renderer.getPixelRatio() } },
-    vertexShader: `
+      const pointsMat = new THREE.ShaderMaterial({
+        uniforms: { tPos: { value: null }, tMatcap: { value: new THREE.CanvasTexture(mc) }, uTime: { value: 0 }, uDPR: { value: renderer.getPixelRatio() } },
+        vertexShader: `
       uniform sampler2D tPos; uniform float uDPR;
       attribute vec4 random;
       varying vec4 vRandom; varying float vScale;
@@ -438,7 +885,7 @@ function initScene(THREE, GPUComputationRenderer) {
         gl_PointSize = 0.04 * uDPR * 2.0 * vScale * (1000.0 / dist);
         gl_Position = projectionMatrix * mv;
       }`,
-    fragmentShader: `
+        fragmentShader: `
       uniform sampler2D tMatcap; uniform float uTime;
       varying vec4 vRandom; varying float vScale;
       float softLight(float b, float s) { return s < 0.5 ? 2.0*b*s + b*b*(1.0 - 2.0*s) : sqrt(b)*(2.0*s - 1.0) + 2.0*b*(1.0 - s); }
@@ -455,75 +902,76 @@ function initScene(THREE, GPUComputationRenderer) {
         col = mix(col, vec3(overlay(col.r, m.r), overlay(col.g, m.g), overlay(col.b, m.b)), 0.2);
         gl_FragColor = vec4(col, 1.0);
       }`,
-    transparent: true, blending: THREE.AdditiveBlending, depthTest: true, depthWrite: false,
-  });
-  const points = new THREE.Points(geo, pointsMat);
-  points.frustumCulled = false;
-  group.add(points);
+        transparent: true, blending: THREE.AdditiveBlending, depthTest: true, depthWrite: false,
+      });
+      const points = new THREE.Points(geo, pointsMat);
+      points.frustumCulled = false;
+      group.add(points);
 
-  let burst = 0;
-  fx.burst = amount => { if (!calm) burst = Math.max(burst, amount); };
+      let burst = 0;
+      fx.burst = amount => { if (!calm) burst = Math.max(burst, amount); };
 
-  function resize() {
-    renderer.setSize(innerWidth, innerHeight, false);
-    camera.aspect = innerWidth / innerHeight;
-    camera.updateProjectionMatrix();
-    fluidMat.uniforms.uAspect.value = innerWidth / innerHeight;
-  }
-  addEventListener('resize', resize); resize();
+      function resize() {
+        renderer.setSize(innerWidth, innerHeight, false);
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        fluidMat.uniforms.uAspect.value = innerWidth / innerHeight;
+      }
+      addEventListener('resize', resize); resize();
 
-  const clock = new THREE.Clock(), gaze = new THREE.Vector3(), camRot = new THREE.Matrix3();
-  let lastSplat = 0;
-  renderer.setAnimationLoop(() => {
-    const dt = Math.min(clock.getDelta(), 1 / 20), t = clock.elapsedTime, now = performance.now();
+      const clock = new THREE.Clock(), gaze = new THREE.Vector3(), camRot = new THREE.Matrix3();
+      let lastSplat = 0;
+      renderer.setAnimationLoop(() => {
+        const dt = Math.min(clock.getDelta(), 1 / 20), t = clock.elapsedTime, now = performance.now();
 
-    // camera drifts with the pointer
-    if (!calm) {
-      gaze.set(base.x - (pointer.x / innerWidth * 2 - 1), base.y + (pointer.y / innerHeight * 2 - 1) * 2, base.z);
-      camera.position.lerp(gaze, .05);
+        // camera drifts with the pointer
+        if (!calm) {
+          gaze.set(base.x - (pointer.x / innerWidth * 2 - 1), base.y + (pointer.y / innerHeight * 2 - 1) * 2, base.z);
+          camera.position.lerp(gaze, .05);
+        }
+        camera.lookAt(0, 0, 0);
+        camera.updateMatrixWorld();
+        group.updateMatrixWorld();
+
+        // splat the cursor's movement into the fluid
+        const dx = pointer.x - pointer.px, dy = pointer.y - pointer.py, len = Math.hypot(dx, dy);
+        const fu = fluidMat.uniforms;
+        if (len > .01) {
+          const radius = Math.min(len / 5, 1) * 60 * .6 * (SIZE < 512 ? .8 : 1);
+          const mult = Math.min(len / 15, 1) * 10;
+          const cur = [pointer.x / innerWidth, 1 - pointer.y / innerHeight];
+          fu.uB.value.set(...cur);
+          if (now - lastSplat > 50) fu.uA.value.set(...cur); else fu.uA.value.set(pointer.px / innerWidth, 1 - pointer.py / innerHeight);
+          fu.uForce.value.set(dx * mult, -dy * mult);
+          fu.uRadius.value = Math.max(radius / 200 * .25, .004);
+          fu.uActive.value = 1;
+          lastSplat = now;
+        } else fu.uActive.value = 0;
+        pointer.px = pointer.x; pointer.py = pointer.y;
+        fu.tPrev.value = fluidA.texture;
+        renderer.setRenderTarget(fluidB); renderer.render(fluidScene, ortho);
+        [fluidA, fluidB] = [fluidB, fluidA];
+
+        // particle step
+        burst *= .9;
+        simU.uTime.value = t; simU.uHZ.value = dt * 60; simU.uBurst.value = burst;
+        simU.tFluid.value = fluidA.texture;
+        simU.uProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        simU.uModel.value.copy(group.matrixWorld);
+        // screen-space flow -> world (camera rotation) -> the cloud's local space
+        simU.uFlow.value.setFromMatrix4(group.matrixWorld).invert().multiply(camRot.setFromMatrix4(camera.matrixWorld));
+        gpu.compute();
+
+        pointsMat.uniforms.tPos.value = gpu.getCurrentRenderTarget(posVar).texture;
+        pointsMat.uniforms.uTime.value = t;
+        inkMat.uniforms.tFluid.value = fluidA.texture;
+        renderer.setRenderTarget(null);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.render(inkScene, ortho);
+      });
     }
-    camera.lookAt(0, 0, 0);
-    camera.updateMatrixWorld();
-    group.updateMatrixWorld();
-
-    // splat the cursor's movement into the fluid
-    const dx = pointer.x - pointer.px, dy = pointer.y - pointer.py, len = Math.hypot(dx, dy);
-    const fu = fluidMat.uniforms;
-    if (len > .01) {
-      const radius = Math.min(len / 5, 1) * 60 * .6 * (SIZE < 512 ? .8 : 1);
-      const mult = Math.min(len / 15, 1) * 10;
-      const cur = [pointer.x / innerWidth, 1 - pointer.y / innerHeight];
-      fu.uB.value.set(...cur);
-      if (now - lastSplat > 50) fu.uA.value.set(...cur); else fu.uA.value.set(pointer.px / innerWidth, 1 - pointer.py / innerHeight);
-      fu.uForce.value.set(dx * mult, -dy * mult);
-      fu.uRadius.value = Math.max(radius / 200 * .25, .004);
-      fu.uActive.value = 1;
-      lastSplat = now;
-    } else fu.uActive.value = 0;
-    pointer.px = pointer.x; pointer.py = pointer.y;
-    fu.tPrev.value = fluidA.texture;
-    renderer.setRenderTarget(fluidB); renderer.render(fluidScene, ortho);
-    [fluidA, fluidB] = [fluidB, fluidA];
-
-    // particle step
-    burst *= .9;
-    simU.uTime.value = t; simU.uHZ.value = dt * 60; simU.uBurst.value = burst;
-    simU.tFluid.value = fluidA.texture;
-    simU.uProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    simU.uModel.value.copy(group.matrixWorld);
-    // screen-space flow -> world (camera rotation) -> the cloud's local space
-    simU.uFlow.value.setFromMatrix4(group.matrixWorld).invert().multiply(camRot.setFromMatrix4(camera.matrixWorld));
-    gpu.compute();
-
-    pointsMat.uniforms.tPos.value = gpu.getCurrentRenderTarget(posVar).texture;
-    pointsMat.uniforms.uTime.value = t;
-    inkMat.uniforms.tFluid.value = fluidA.texture;
-    renderer.setRenderTarget(null);
-    renderer.clear();
-    renderer.render(scene, camera);
-    renderer.render(inkScene, ortho);
-  });
-}
-</script>
+  </script>
 </body>
+
 </html>

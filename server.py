@@ -3,7 +3,8 @@
 Wire protocol: one JSON object per line ("\\n"-delimited, UTF-8). Line framing fixes the
 classic recv(1024) bug where two messages arrive glued together or one arrives split.
 
-  client -> server   {"type":"nick","name":..}  (first line), then
+  client -> server   {"type":"register","email":..,"password":..,"name":..}
+                     or {"type":"login","email":..,"password":..}  (first line), then
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms
 
@@ -22,9 +23,13 @@ import time
 from collections import deque
 from pathlib import Path
 
+from db import Database
+
 HERE = Path(__file__).parent
 DEFAULT_ROOMS = ("lobby", "games", "study")
 ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")
+NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,16}")
+EMAIL_RE = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}")
 MAX_ROOMS = 24
 MAX_LINE = 4096  # bytes per line; a longer line disconnects the client
 
@@ -47,6 +52,7 @@ def read(lines):
 class Client:
     def __init__(self, sock):
         self.sock, self.name, self.room = sock, None, None
+        self.replaced = False  # True when the same account signed in again somewhere else
         self._wlock = threading.Lock()  # stops two threads interleaving bytes of different messages
 
     def send(self, **msg):
@@ -59,7 +65,8 @@ class Client:
 
 
 class ChatServer:
-    def __init__(self, host="127.0.0.1", port=55555):
+    def __init__(self, host="127.0.0.1", port=55555, db_path=HERE / "chitchat.db"):
+        self.db = Database(db_path)
         self.tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         self.tls.load_cert_chain(HERE / "cert.pem", HERE / "key.pem")
         self.sock = socket.create_server((host, port))
@@ -91,16 +98,12 @@ class ChatServer:
         me = Client(sock)
         lines = sock.makefile("rb")
         try:
-            hello = read(lines)
-            name = str(hello.get("name", "")).strip()[:16] if hello and hello.get("type") == "nick" else ""
-            with self.lock:
-                ok = bool(name) and not any(c.name.lower() == name.lower() for c in self.clients)
-                if ok:
-                    me.name = name
-                    self.clients.add(me)
-            if not ok:
-                me.send(type="error", text="That name is taken" if name else "Please choose a name")
+            name, problem = self.authenticate(read(lines))
+            if problem:
+                time.sleep(1)  # slows down anyone guessing passwords
+                me.send(type="error", text=problem)
                 return
+            self.sign_in(me, name)
             me.send(type="welcome", name=name)
             self.join(me, "lobby")
             while (msg := read(lines)) is not None:
@@ -113,8 +116,42 @@ class ChatServer:
                 self.clients.discard(me)
             sock.close()
             if me.room:
-                self.room_event(me.room, f"{me.name} left")
+                if not me.replaced:  # a replaced session's user is still here in the new one
+                    self.room_event(me.room, f"{me.name} left")
                 self.broadcast_rooms()
+
+    def authenticate(self, hello):
+        """First message must be login or register. Returns (name, None) or (None, problem)."""
+        if not hello or hello.get("type") not in ("login", "register"):
+            return None, "Please sign in"
+        email = str(hello.get("email", "")).strip().lower()
+        password = str(hello.get("password", ""))
+        if hello["type"] == "login":
+            name = self.db.check_login(email, password)
+            return (name, None) if name else (None, "Wrong email or password")
+        name = str(hello.get("name", "")).strip()
+        if not EMAIL_RE.fullmatch(email) or len(email) > 254:
+            return None, "Please enter a valid email"
+        if not 8 <= len(password) <= 128:
+            return None, "Password must be 8-128 characters"
+        if not NAME_RE.fullmatch(name):
+            return None, "Names use 1-16 letters, digits, _ or -"
+        problem = self.db.create_user(email, name, password)
+        return (None, problem) if problem else (name, None)
+
+    def sign_in(self, me, name):
+        """Add this connection. If the account was already signed in elsewhere, sign that one out."""
+        me.name = name
+        with self.lock:
+            old = next((c for c in self.clients if c.name == name), None)
+            self.clients.add(me)
+        if old:
+            old.replaced = True
+            old.send(type="error", text="You signed in somewhere else")
+            try:
+                old.sock.shutdown(socket.SHUT_RDWR)  # its own thread sees the close and cleans up
+            except OSError:
+                pass
 
     def join(self, me, room):
         room = room.strip().lower()
@@ -147,7 +184,7 @@ class ChatServer:
     def room_event(self, room, text):
         with self.lock:
             members = [c for c in self.clients if c.room == room]
-        users = sorted(c.name for c in members)
+        users = sorted({c.name for c in members})  # a set: a replaced session may linger for a moment
         for c in members:
             c.send(type="system", room=room, text=text, users=users)
 
