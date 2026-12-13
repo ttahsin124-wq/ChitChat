@@ -10,7 +10,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"typing"}  or  {"type":"typing","to":..}
                      {"type":"edit","id":..,"text":..}  /  {"type":"delete","id":..}  (own messages only)
                      {"type":"search","q":..}  (find people by name)
-  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results
+                     {"type":"react","id":..,"emoji":..}  (toggle an emoji reaction)
+  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -30,6 +31,7 @@ from db import Database
 
 HERE = Path(__file__).parent
 DEFAULT_ROOMS = ("lobby", "games", "study")
+REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🔥")  # the only emoji the server accepts as reactions
 ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,16}")
 EMAIL_RE = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}")
@@ -138,6 +140,8 @@ class ChatServer:
                     self.delete(me, as_int(msg.get("id")))
                 elif msg.get("type") == "search":
                     self.search(me, str(msg.get("q", "")))
+                elif msg.get("type") == "react":
+                    self.react(me, as_int(msg.get("id")), str(msg.get("emoji", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -205,7 +209,8 @@ class ChatServer:
         text = text.strip()[:500]
         if not text:
             return
-        msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False}
+        msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
+               "reactions": {}}
         with self.lock:
             msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"])
             members = [c for c in self.clients if c.room == me.room]
@@ -219,7 +224,8 @@ class ChatServer:
             return me.send(type="error", text="No such user")
         if not text or to == me.name:
             return
-        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False}
+        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
+               "reactions": {}}
         with self.lock:
             msg["id"] = self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
             both = [c for c in self.clients if c.name in (me.name, to)]
@@ -237,8 +243,10 @@ class ChatServer:
 
     def load(self, key):
         """The saved messages of a room (or private chat) as dicts ready to send."""
-        return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited)}
-                for i, sender, text, ts, edited in self.db.recent_messages(key)]
+        rows = self.db.recent_messages(key)
+        reactions = self.db.reactions_for([row[0] for row in rows])
+        return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "reactions": reactions.get(i, {})}
+                for i, sender, text, ts, edited in rows]
 
     def audience(self, key):
         """Who sees a message: everyone in its room, or the two people of a private chat."""
@@ -270,6 +278,18 @@ class ChatServer:
             self.db.delete_message(msg_id)
             for c in self.audience(key):
                 c.send(type="deleted", id=msg_id)
+
+    def react(self, me, msg_id, emoji):
+        """Toggle my emoji on a message, then send the new counts to everyone who can see it."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if emoji not in REACTIONS or not found:
+            return
+        key = found[0]
+        if key.startswith("dm:") and me.name.lower() not in key[3:].split("|"):
+            return  # no reacting inside someone else's private chat
+        reactions = self.db.toggle_reaction(msg_id, me.name, emoji)
+        for c in self.audience(key):
+            c.send(type="reactions", id=msg_id, reactions=reactions)
 
     def search(self, me, q):
         """Find people by any part of their name, and say who is online right now."""

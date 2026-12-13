@@ -141,6 +141,30 @@ class ChatTest(unittest.TestCase):
         mia.send(type="search", q="nobody-like-this")
         self.assertEqual(mia.until("search_results")["users"], [])
 
+    def test_reactions_toggle_and_are_shared(self):
+        ned, ola = self.peer("ned"), self.peer("ola")
+        ned.until("joined")
+        ola.until("joined")
+        ned.send(type="msg", text="react to me")
+        msg_id = ola.until("msg", text="react to me")["id"]
+
+        def both_see(expected):  # every update goes to both people, including whoever reacted
+            for p in (ned, ola):
+                self.assertEqual(p.until("reactions", id=msg_id)["reactions"], expected)
+
+        ola.send(type="react", id=msg_id, emoji="🔥")
+        both_see({"🔥": ["ola"]})
+        ned.send(type="react", id=msg_id, emoji="🔥")
+        both_see({"🔥": ["ola", "ned"]})
+        ola.send(type="react", id=msg_id, emoji="🔥")  # second click takes it back
+        both_see({"🔥": ["ned"]})
+
+        ola.send(type="react", id=msg_id, emoji="💩")  # not on the allowed list: ignored
+        ola.send(type="join", room="study")
+        ola.send(type="join", room="lobby")
+        saved = [m for m in ola.until("joined", room="lobby")["history"] if m["id"] == msg_id][0]
+        self.assertEqual(saved["reactions"], {"🔥": ["ned"]})
+
     def test_history_survives_restart(self):
         db_path = Path(self.tmp.name) / "restart.db"
         first = start_server(db_path)

@@ -203,6 +203,56 @@
       margin-left: 6px
     }
 
+    /* emoji: the reaction palette, the pills under a message, and the picker by the input */
+    .palette,
+    .reacts,
+    #emojiPanel {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px
+    }
+
+    .reacts:empty {
+      display: none
+    }
+
+    .palette .tool,
+    #emojiPanel button {
+      font-size: 16px;
+      margin: 0;
+      padding: 2px 4px;
+      transition: transform .15s
+    }
+
+    .palette .tool:hover,
+    #emojiPanel button:hover {
+      transform: scale(1.25)
+    }
+
+    .pill {
+      background: var(--chip);
+      border: 1px solid var(--line);
+      padding: 1px 7px;
+      font-size: 12px;
+      transition: border-color .2s
+    }
+
+    .pill.mine {
+      border-color: var(--accent)
+    }
+
+    #emojiBtn {
+      color: var(--muted);
+      font-size: 15px;
+      transition: color .2s
+    }
+
+    #emojiBtn:hover,
+    #emojiBtn[aria-expanded="true"] {
+      color: var(--accent)
+    }
+
     button.chip {
       transition: background .3s
     }
@@ -641,9 +691,11 @@
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
             id="cancelEdit">cancel</button></p>
         <p id="typing" class="typing" aria-live="polite"></p>
+        <div id="emojiPanel" hidden></div>
         <form id="sendForm" class="prompt">
           <span>&gt;</span><input id="msgInput" maxlength="500" placeholder="message" aria-label="Message"
             autocomplete="off">
+          <button type="button" id="emojiBtn" aria-label="Insert emoji" aria-expanded="false">🙂</button>
         </form>
       </div>
     </section>
@@ -746,6 +798,11 @@
         m.messages.forEach(addMsg);
       } else if (m.type === 'search_results') {
         renderResults(m);
+      } else if (m.type === 'reactions') {
+        const entry = roomLog.find(e => e.id === m.id);
+        if (entry) entry.reactions = m.reactions;
+        const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
+        if (li) drawReactions(li, m.reactions);
       } else if (m.type === 'edited' || m.type === 'deleted') {
         const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
         if (m.type === 'edited') {
@@ -783,6 +840,23 @@
         return chip;
       }));
     }
+
+    // ---- emoji picker by the input: click an emoji to type it where the cursor is ----
+    const PICKER = ['😀', '😂', '🥲', '😍', '😎', '🤔', '😴', '😭', '😡', '👍', '👎', '👏',
+      '🙏', '💪', '🎉', '🔥', '❤️', '💯', '✨', '👀', '✅', '❌', '☕', '🍕'];
+    $('emojiPanel').append(...PICKER.map(emoji => Object.assign(el('button', '', emoji), {
+      type: 'button',
+      onclick: () => {
+        const input = $('msgInput'), start = input.selectionStart ?? input.value.length;
+        input.setRangeText(emoji, start, input.selectionEnd ?? start, 'end'); // insert at the caret
+        input.focus();
+      },
+    })));
+    $('emojiBtn').onclick = () => {
+      const opening = $('emojiPanel').hidden;
+      $('emojiPanel').hidden = !opening;
+      $('emojiBtn').setAttribute('aria-expanded', opening);
+    };
 
     // ---- editing: the message goes back into the input; Enter saves, Esc cancels ----
     let editingId = null;
@@ -859,22 +933,41 @@
       box.append(li);
       if (atBottom) box.scrollTop = box.scrollHeight;
     }
+    const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // must match the server's list
+    const tool = (label, onclick) => Object.assign(el('button', 'tool', label), { type: 'button', onclick });
+
     function addMsg(m) {
       const li = el('li', m.from === me ? 'mine' : '');
-      li.dataset.id = m.id; // lets "edited" / "deleted" events find this line later
+      li.dataset.id = m.id; // lets "edited" / "deleted" / "reactions" events find this line later
       const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       li.append(el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
+
+      const tools = el('span', 'tools');
+      const palette = el('div', 'palette');
+      palette.hidden = true;
+      palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
+      tools.append(tool('react', () => palette.hidden = !palette.hidden));
       if (m.from === me) {
-        const edit = el('button', 'tool', 'edit'), del = el('button', 'tool', 'delete');
-        edit.type = del.type = 'button';
-        edit.onclick = () => startEdit(m.id, li.querySelector('.text').textContent);
-        del.onclick = () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id });
-        const tools = el('span', 'tools');
-        tools.append(edit, del);
-        li.append(tools);
+        tools.append(
+          tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)),
+          tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
       }
-      li.append(el('span', 'text', m.text));
+      li.append(tools, el('span', 'text', m.text), palette, el('div', 'reacts'));
+      drawReactions(li, m.reactions);
       push(li);
+    }
+
+    const react = (id, emoji) => send({ type: 'react', id, emoji });
+    function drawReactions(li, reactions = {}) {
+      // one pill per emoji: "🔥 2"; pills I gave are highlighted; clicking a pill toggles mine
+      li.querySelector('.reacts').replaceChildren(...Object.entries(reactions).map(([emoji, names]) => {
+        const pill = el('button', 'pill' + (names.includes(me) ? ' mine' : ''), `${emoji} ${names.length}`);
+        pill.type = 'button';
+        pill.title = names.join(', ');
+        pill.setAttribute('aria-label', `${emoji} from ${names.join(', ')}`);
+        pill.onclick = () => react(Number(li.dataset.id), emoji);
+        return pill;
+      }));
     }
     const note = (text, err) => push(el('li', 'sys' + (err ? ' err' : ''), '— ' + text));
 

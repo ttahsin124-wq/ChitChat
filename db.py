@@ -34,6 +34,11 @@ class Database:
         except sqlite3.OperationalError:
             pass  # already there
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
+        self.query("""CREATE TABLE IF NOT EXISTS reactions (
+                          message_id INTEGER NOT NULL,
+                          user       TEXT NOT NULL,
+                          emoji      TEXT NOT NULL,
+                          PRIMARY KEY (message_id, user, emoji))""")  # each person gives each emoji once
 
     def query(self, sql, args=()):
         with self.lock, self.conn:  # "with conn" saves the change (or undoes it if something fails)
@@ -103,4 +108,28 @@ class Database:
         self.query("UPDATE messages SET text = ?, edited = 1 WHERE id = ?", (text, msg_id))
 
     def delete_message(self, msg_id):
-        self.query("DELETE FROM messages WHERE id = ?", (msg_id,))
+        with self.lock, self.conn:  # both deletes happen together, or neither
+            self.conn.execute("DELETE FROM reactions WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
+
+    # ---- emoji reactions ----
+    def toggle_reaction(self, msg_id, user, emoji):
+        """Add the reaction, or take it back if this user already gave it. Returns the message's reactions."""
+        with self.lock, self.conn:
+            removed = self.conn.execute("DELETE FROM reactions WHERE message_id = ? AND user = ? AND emoji = ?",
+                                        (msg_id, user, emoji)).rowcount
+            if not removed:
+                self.conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (msg_id, user, emoji))
+        return self.reactions_for([msg_id]).get(msg_id, {})
+
+    def reactions_for(self, msg_ids):
+        """{message id: {emoji: [names who gave it]}} for the given messages."""
+        if not msg_ids:
+            return {}
+        marks = ",".join("?" * len(msg_ids))  # one "?" per id, e.g. "?,?,?"
+        rows = self.query(f"SELECT message_id, emoji, user FROM reactions WHERE message_id IN ({marks}) ORDER BY rowid",
+                          msg_ids)
+        result = {}
+        for msg_id, emoji, user in rows:
+            result.setdefault(msg_id, {}).setdefault(emoji, []).append(user)
+        return result
