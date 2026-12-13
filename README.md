@@ -17,6 +17,9 @@ and relays it to the page with Server-Sent Events.
 - **Saved history:** rooms and messages live in SQLite, so they survive a server restart. Joining a room shows its last 50 messages.
 - **Private messages:** click someone's name to chat with just them. A `•` marks names with unread private messages.
 - **Typing indicator:** shows "bob typing…" for the conversation on screen.
+- **Edit and delete:** point at your own message to edit it (marked "edited") or delete it for everyone. The server checks that it's really yours.
+- **Find people:** search by any part of a name. ● online, ○ offline. Click a result to chat privately.
+- **Emoji:** react to any message with 👍 ❤️ 😂 😮 😢 🔥 (click again to take it back), or insert emoji from the 🙂 picker.
 - **Log out**, and signing in from a new tab signs the old tab out.
 - **TLS encryption** between the bridge and the server.
 
@@ -65,8 +68,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` |
-| client → server, after that | `join` (room), `msg` (text), `dm` (to, text), `dm_open` (with), `typing` (optional to) |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing` |
+| client → server, after that | `join` (room), `msg` (text), `dm` (to, text), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions` |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
