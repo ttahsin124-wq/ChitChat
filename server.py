@@ -12,8 +12,9 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"edit","id":..,"text":..}  /  {"type":"delete","id":..}  (own messages only)
                      {"type":"search","q":..}  (find people by name)
                      {"type":"react","id":..,"emoji":..}  (toggle an emoji reaction)
+                     {"type":"read","with":..}  (I've read that person's private messages)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
-                     | presence (someone came online / went offline, with last_seen)
+                     | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -146,6 +147,8 @@ class ChatServer:
                     self.search(me, str(msg.get("q", "")))
                 elif msg.get("type") == "react":
                     self.react(me, as_int(msg.get("id")), str(msg.get("emoji", "")))
+                elif msg.get("type") == "read":
+                    self.mark_read(me, str(msg.get("with", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -235,7 +238,7 @@ class ChatServer:
         if not text or to == me.name:
             return
         msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
-               "reactions": {}}
+               "seen": False, "reactions": {}}
         with self.lock:
             msg["id"] = self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
             both = [c for c in self.clients if c.name in (me.name, to)]
@@ -250,13 +253,24 @@ class ChatServer:
         history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m}
                    for m in self.load(dm_key(me.name, other))]
         me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other))
+        self.mark_read(me, other)  # opening the chat means I've now seen their messages
+
+    def mark_read(self, me, other):
+        """I've read `other`'s private messages: remember it, and tell them so they see ✓✓."""
+        other = self.db.find_name(other)
+        if other and self.db.mark_read(dm_key(me.name, other), me.name):
+            with self.lock:
+                targets = [c for c in self.clients if c.name == other]
+            for c in targets:
+                c.send(type="read", by=me.name)
 
     def load(self, key):
         """The saved messages of a room (or private chat) as dicts ready to send."""
         rows = self.db.recent_messages(key)
         reactions = self.db.reactions_for([row[0] for row in rows])
-        return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "reactions": reactions.get(i, {})}
-                for i, sender, text, ts, edited in rows]
+        return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
+                 "reactions": reactions.get(i, {})}
+                for i, sender, text, ts, edited, seen in rows]
 
     def audience(self, key):
         """Who sees a message: everyone in its room, or the two people of a private chat."""

@@ -34,6 +34,7 @@ class Database:
                           ts     REAL NOT NULL,
                           edited INTEGER NOT NULL DEFAULT 0)""")
         self.add_column("messages", "edited INTEGER NOT NULL DEFAULT 0")
+        self.add_column("messages", "seen INTEGER NOT NULL DEFAULT 0")  # private messages: 1 once the other person read it
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
         self.query("""CREATE TABLE IF NOT EXISTS reactions (
                           message_id INTEGER NOT NULL,
@@ -144,10 +145,16 @@ class Database:
                                      (room, sender, text, ts)).lastrowid
 
     def recent_messages(self, room, limit=50):
-        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited)."""
-        rows = self.query("SELECT id, sender, text, ts, edited FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?",
+        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited, seen)."""
+        rows = self.query("SELECT id, sender, text, ts, edited, seen FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?",
                           (room, limit))
         return rows[::-1]
+
+    def mark_read(self, room, reader):
+        """`reader` has seen everyone else's messages in this private chat. Returns how many were new."""
+        with self.lock, self.conn:
+            return self.conn.execute("UPDATE messages SET seen = 1 WHERE room = ? AND sender != ? AND seen = 0",
+                                     (room, reader)).rowcount
 
     def get_message(self, msg_id):
         """(room, sender) of a message, or None if it doesn't exist."""

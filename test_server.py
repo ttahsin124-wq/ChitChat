@@ -94,6 +94,17 @@ class ChatTest(unittest.TestCase):
         rex.send(type="search", q="sal")
         self.assertEqual(rex.until("search_results")["users"], [{"name": "sal", **{k: gone[k] for k in ("online", "last_seen")}}])
 
+    def test_read_receipts(self):
+        tom, uma = self.peer("tom"), self.peer("uma")
+        tom.until("joined")
+        uma.until("joined")
+        tom.send(type="dm", to="uma", text="did you see this?")
+        self.assertFalse(uma.until("dm")["seen"])
+        uma.send(type="read", **{"with": "tom"})
+        self.assertEqual(tom.until("read")["by"], "uma")
+        tom.send(type="dm_open", **{"with": "uma"})
+        self.assertTrue(tom.until("dm_history")["messages"][-1]["seen"])  # remembered in the database
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

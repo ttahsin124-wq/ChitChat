@@ -197,6 +197,16 @@
       color: var(--accent)
     }
 
+    .tick {
+      color: var(--muted);
+      margin-left: 6px;
+      font-size: 11px
+    }
+
+    .tick.read {
+      color: var(--accent)
+    }
+
     .edited {
       color: var(--muted);
       font-size: 11px;
@@ -853,8 +863,10 @@
       } else if (m.type === 'dm') {
         const other = m.from === me ? m.to : m.from;
         stopTyping(m.from);
-        if (dmWith === other) addMsg(m);
-        else { unread.add(other); renderUsers(); }
+        if (dmWith === other) {
+          addMsg(m);
+          if (m.from !== me && !document.hidden) send({ type: 'read', with: other }); // I'm looking at it right now
+        } else { unread.add(other); renderUsers(); }
         if (m.from !== me) fx.burst(.5);
       } else if (m.type === 'dm_history' && m.with === dmWith) {
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
@@ -862,6 +874,8 @@
         seen[m.with] = m; drawStatus();
       } else if (m.type === 'presence') {
         seen[m.name] = m; drawStatus();
+      } else if (m.type === 'read' && m.by === dmWith) { // they read my private messages: ✓ becomes ✓✓
+        document.querySelectorAll('#messages .tick').forEach(t => { t.textContent = '✓✓'; t.classList.add('read'); });
       } else if (m.type === 'search_results') {
         renderResults(m);
       } else if (m.type === 'reactions') {
@@ -1022,6 +1036,8 @@
       renderRooms(); renderUsers();
       $('msgInput').focus();
     }
+    // came back to this tab with a private chat open: the messages that arrived meanwhile are read now
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && dmWith) send({ type: 'read', with: dmWith }); });
 
     function push(li) {
       const box = $('messages');
@@ -1037,6 +1053,11 @@
       li.dataset.id = m.id; // lets "edited" / "deleted" / "reactions" events find this line later
       const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       li.append(el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
+      if (m.type === 'dm' && m.from === me) { // private message I sent: ✓ sent, ✓✓ read
+        const tick = el('span', 'tick' + (m.seen ? ' read' : ''), m.seen ? '✓✓' : '✓');
+        tick.title = m.seen ? 'Read' : 'Sent';
+        li.append(tick);
+      }
 
       const tools = el('span', 'tools');
       const palette = el('div', 'palette');
