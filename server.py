@@ -36,6 +36,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
+                     | unread (room: a new message in a room I'm not in)
+                     (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -251,6 +253,7 @@ class ChatServer:
                 self.db.set_last_seen(me.name, time.time())
                 self.announce(me.name)
             if me.room:
+                self.db.mark_room_read(me.name, me.room)
                 if not me.replaced:  # a replaced session's user is still here in the new one
                     self.room_event(me.room, f"{me.name} left")
                 self.broadcast_rooms()
@@ -332,6 +335,9 @@ class ChatServer:
             elif not existed:  # someone made it a moment ago, so its password wasn't checked
                 return me.send(type="error", text=f"#{room} was just made by someone else; click it to join")
             old, me.room = me.room, room
+            for seen in (old, room):  # everything in the room I leave and the one I enter counts as read
+                if seen:
+                    self.db.mark_room_read(me.name, seen)
             # sent under the lock so no room message can overtake it
             history = [{"type": "msg", "room": room, **m} for m in self.load(room)]
             me.send(type="joined", room=room, history=history, owner=self.db.room_info(room)[0],
@@ -425,8 +431,12 @@ class ChatServer:
             if poll:
                 self.db.save_poll(msg["id"], poll)
             members = [c for c in self.clients if c.room == room]
+            elsewhere = [c for c in self.clients if c.room != room and c.name != me.name]
         for c in members:
             c.send(**msg)
+        for c in elsewhere:  # bumps the unread count on that room's card
+            if self.can_see(c, room):
+                c.send(type="unread", room=room)
 
     def direct(self, me, to, text, reply_to=None, upload=None, poll=None):
         """Private message: saved, then sent only to the two people in the conversation."""
@@ -770,7 +780,7 @@ class ChatServer:
         for c in everyone:  # each person sees only the groups they are in
             mine = [g for g, members in groups.items() if c.name in members]
             c.send(type="rooms", rooms={r: n for r, n in counts.items() if r not in groups or r in mine},
-                   private=private, groups=mine)
+                   private=private, groups=mine, unread=self.db.unread_counts(c.name))
 
 
 if __name__ == "__main__":

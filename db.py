@@ -26,6 +26,11 @@ class Database:
                           recovery BLOB)""")  # SHA-256 of the account's recovery code (NULL = none yet)
         self.add_column("users", "recovery BLOB")
         self.add_column("users", "last_seen REAL")  # when they last went offline
+        self.query("""CREATE TABLE IF NOT EXISTS room_reads (
+                          user    TEXT NOT NULL,
+                          room    TEXT NOT NULL,
+                          last_id INTEGER NOT NULL,
+                          PRIMARY KEY (user, room))""")  # newest message each person has seen in each room
         self.query("CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY)")
         self.add_column("rooms", "owner TEXT")     # who made it (NULL for the built-in rooms)
         self.add_column("rooms", "salt BLOB")      # private rooms have a password, stored as a hash
@@ -211,7 +216,7 @@ class Database:
                 self.conn.execute(f"DELETE FROM {table} WHERE message_id IN ({in_room})", (name,))
             self.conn.execute("DELETE FROM files WHERE id IN (SELECT file_id FROM messages WHERE room = ?)", (name,))
             for sql in ("DELETE FROM messages WHERE room = ?", "DELETE FROM members WHERE room = ?",
-                        "DELETE FROM pins WHERE room = ?",
+                        "DELETE FROM pins WHERE room = ?", "DELETE FROM room_reads WHERE room = ?",
                         "DELETE FROM mutes WHERE room = ?", "DELETE FROM rooms WHERE name = ?"):
                 self.conn.execute(sql, (name,))
 
@@ -259,6 +264,16 @@ class Database:
         """The newest messages in `room` containing `text` (any case), as (id, sender, text, ts)."""
         return self.query("SELECT id, sender, text, ts FROM messages WHERE room = ? AND instr(lower(text), lower(?)) > 0 "
                           "ORDER BY id DESC LIMIT ?", (room, text, limit))
+
+    def mark_room_read(self, user, room):
+        """`user` has seen everything said in `room` so far."""
+        self.query("INSERT OR REPLACE INTO room_reads (user, room, last_id) "
+                   "SELECT ?, ?, coalesce(max(id), 0) FROM messages WHERE room = ?", (user, room, room))
+
+    def unread_counts(self, user):
+        """{room: how many messages others wrote there since `user` last looked}, for rooms they have opened."""
+        return dict(self.query("SELECT m.room, count(*) FROM messages m JOIN room_reads r ON r.room = m.room "
+                               "AND r.user = ? WHERE m.id > r.last_id AND m.sender != ? GROUP BY m.room", (user, user)))
 
     def mark_read(self, room, reader):
         """`reader` has seen everyone else's messages in this private chat. Returns how many were new."""

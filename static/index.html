@@ -183,6 +183,16 @@
       text-underline-offset: 3px
     }
 
+    .badge {
+      margin-left: auto;
+      background: var(--accent);
+      color: #000;
+      border-radius: 9px;
+      padding: 0 7px;
+      font-size: 10px;
+      line-height: 16px
+    }
+
     #voiceBtn.rec {
       animation: blink 1s infinite
     }
@@ -450,7 +460,7 @@
     .card .dots {
       display: flex;
       gap: 5px;
-      height: 10px;
+      height: 16px;
       align-items: center
     }
 
@@ -1087,6 +1097,7 @@
     let privateRooms = new Set(); // rooms that need a password (shown with 🔒)
     let groupRooms = new Set(); // group chats I'm in (shown with 👥)
     let roomOwner = null, muted = new Set(); // the current room's owner, and who they muted
+    let roomUnread = {}; // room -> messages there I haven't seen yet
 
     // one form for three jobs: sign in, create account (adds the name field),
     // and reset password (adds the recovery code field; the password box takes the new password)
@@ -1213,7 +1224,11 @@
       } else if (m.type === 'stats') {
         drawStats(m);
       } else if (m.type === 'rooms') {
-        rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); renderRooms(); drawStatus();
+        rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); roomUnread = m.unread || {};
+        renderRooms(); drawStatus();
+      } else if (m.type === 'unread') {
+        roomUnread[m.room] = (roomUnread[m.room] || 0) + 1;
+        renderRooms();
       } else if (m.type === 'found') {
         showFound(m);
       } else if (m.type === 'invited') {
@@ -1223,6 +1238,7 @@
         if (password) join(m.room, password);
       } else if (m.type === 'joined') {
         current = m.room;
+        delete roomUnread[m.room];
         roomOwner = m.owner; muted = new Set(m.muted); pins[m.room] = m.pinned;
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
@@ -1879,9 +1895,10 @@
         const card = el('button', 'card' + (here ? ' active' : ''));
         card.type = 'button';
         card.dataset.cursor = here ? 'here' : 'join';
-        card.setAttribute('aria-label', `${name}, ${n} online${here ? ', current room' : ''}`);
-        const dots = el('div', 'dots');
+        card.setAttribute('aria-label', `${name}, ${n} online${here ? ', current room' : ''}${roomUnread[name] && !here ? `, ${roomUnread[name]} new messages` : ''}`);
+        const dots = el('div', 'dots'), fresh = here ? 0 : roomUnread[name] || 0;
         for (let i = 0; i < Math.max(n, 1) && i < 12; i++) dots.append(el('i', n ? '' : 'empty'));
+        if (fresh) dots.append(el('b', 'badge', fresh > 99 ? '99+' : String(fresh)));
         const meta = el('div', 'meta');
         const kind = groupRooms.has(name) ? 'group 👥' : privateRooms.has(name) ? 'private room 🔒' : 'room';
         meta.append(el('span', '', `#${name}\n${kind}`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));

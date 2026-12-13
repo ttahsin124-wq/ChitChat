@@ -504,6 +504,26 @@ class ChatTest(unittest.TestCase):
         fwdc.send(type="forward", id=secret, to="#lobby")  # fwdc can't see fwda and fwdb's private chat
         self.assertEqual(fwdc.until("error")["text"], "No such message")
 
+    def test_unread_counts_for_rooms_i_am_not_in(self):
+        unra, unrb = self.peer("unra"), self.peer("unrb")
+        for p in (unra, unrb):
+            p.until("joined")
+        for p in (unra, unrb):
+            p.send(type="join", room="news")
+            p.until("joined", room="news")
+        unrb.send(type="join", room="lobby")  # leaving news: all of it counts as read
+        unrb.until("joined", room="lobby")
+        unra.send(type="msg", text="one")
+        unra.send(type="msg", text="two")
+        self.assertEqual(unrb.until("unread"), {"type": "unread", "room": "news"})
+        unrb.send(type="join", room="study")  # any move sends everyone a new room list
+        while unrb.until("rooms")["unread"].get("news") != 2:  # the count comes with the room list too
+            pass
+        unrb.send(type="join", room="news")
+        unrb.until("joined", room="news")
+        while "news" in unrb.until("rooms")["unread"]:  # opened: nothing unread any more
+            pass
+
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
         pip.until("joined", room="lobby")
