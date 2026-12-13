@@ -156,9 +156,25 @@
 
     .head {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: baseline;
-      gap: 16px
+      gap: 4px 16px
+    }
+
+    .head>span {
+      /* the links stay on one line; if the room name is long they move below it instead of squeezing it */
+      margin-left: auto;
+      white-space: nowrap
+    }
+
+    #status {
+      margin-top: 6px
+    }
+
+    .owner-links {
+      display: flex;
+      gap: 14px
     }
 
     .typing {
@@ -550,8 +566,7 @@
 
     #forgotBtn,
     #logoutBtn,
-    #accountBtn,
-    #roomDeleteBtn {
+    #accountBtn {
       margin-left: 14px
     }
 
@@ -910,7 +925,7 @@
           <form id="inviteForm" class="prompt"><span>+</span><input id="inviteInput" maxlength="16"
               placeholder="add someone by name" aria-label="Add someone to this private room by name" autocomplete="off">
           </form>
-          <p class="typing">
+          <p class="typing owner-links">
             <button type="button" class="link" id="roomPassBtn">make private</button>
             <button type="button" class="link" id="roomDeleteBtn">delete room</button>
           </p>
