@@ -481,6 +481,29 @@ class ChatTest(unittest.TestCase):
         history = Peer(again.port, "ana", register=False).until("joined", room="lobby")["history"]
         self.assertEqual([m["text"] for m in history], ["still here?"])
 
+    def test_forward_copies_a_message(self):
+        fwda, fwdb, fwdc = self.peer("fwda"), self.peer("fwdb"), self.peer("fwdc")
+        for p in (fwda, fwdb, fwdc):
+            p.until("joined")
+        fwdb.send(type="join", room="games")
+        fwdb.until("joined", room="games")
+        fwda.send(type="msg", text="hello all")
+        msg_id = fwda.until("msg", text="hello all")["id"]
+        fwda.send(type="forward", id=msg_id, to="fwdb")
+        self.assertEqual(fwdb.until("dm")["text"], "↪ fwda: hello all")
+        fwda.send(type="forward", id=msg_id, to="#games")
+        self.assertEqual(fwdb.until("msg", room="games")["text"], "↪ fwda: hello all")
+        self.send_file(fwda, b"picture bytes")
+        photo = fwda.until("msg", text="photo.png")
+        fwda.send(type="forward", id=photo["id"], to="fwdb")
+        copy = fwdb.until("dm", text="photo.png")["file"]
+        self.assertNotEqual(copy["id"], photo["file"]["id"])  # its own copy of the file
+        self.assertEqual(self.fetch_file(fwdb, copy["id"]), b"picture bytes")
+        fwdb.send(type="dm", to="fwda", text="just us")  # from fwdb: fwda has used up the rate limit
+        secret = fwda.until("dm", text="just us")["id"]
+        fwdc.send(type="forward", id=secret, to="#lobby")  # fwdc can't see fwda and fwdb's private chat
+        self.assertEqual(fwdc.until("error")["text"], "No such message")
+
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
         pip.until("joined", room="lobby")

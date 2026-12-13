@@ -1250,7 +1250,7 @@
         if (dmWith === other) {
           addMsg(m);
           if (m.from !== me && !document.hidden) send({ type: 'read', with: other }); // I'm looking at it right now
-        } else { unread.add(other); renderUsers(); }
+        } else if (m.from !== me) { unread.add(other); renderUsers(); } // (my own copy of a forward isn't news)
         if (m.from !== me) fx.burst(.5);
         notify(m);
       } else if (m.type === 'dm_history' && m.with === dmWith) {
@@ -1793,7 +1793,11 @@
       palette.hidden = true;
       palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
       tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text')?.textContent ?? m.text })),
-        tool('react', () => palette.hidden = !palette.hidden));
+        tool('react', () => palette.hidden = !palette.hidden),
+        tool('forward', () => {
+          const to = prompt("Forward to: a person's name, or #room")?.trim();
+          if (to) { send({ type: 'forward', id: m.id, to }); note(`Forwarded to ${to}`); }
+        }));
       if (canPin(m)) {
         const pinTool = tool(pins[viewKey()]?.id === m.id ? 'unpin' : 'pin', () => send({ type: 'pin', id: m.id }));
         pinTool.dataset.pin = m.id; // lets the label follow pin changes

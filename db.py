@@ -267,8 +267,8 @@ class Database:
                                      (room, reader)).rowcount
 
     def get_message(self, msg_id):
-        """(room, sender, text) of a message, or None if it doesn't exist."""
-        rows = self.query("SELECT room, sender, text FROM messages WHERE id = ?", (msg_id,))
+        """(room, sender, text, file_id) of a message, or None if it doesn't exist."""
+        rows = self.query("SELECT room, sender, text, file_id FROM messages WHERE id = ?", (msg_id,))
         return rows[0] if rows else None
 
     def edit_message(self, msg_id, text):

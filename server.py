@@ -28,6 +28,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"poll","question":..,"options":[2-6],"to"?}  /  {"type":"vote","id":..,"choice":index}
                      {"type":"ping","t":..}  (heartbeat: the server echoes t back so the client can time the round trip)
                      {"type":"stats"}  (server numbers: who's online, traffic, uptime)
+                     {"type":"forward","id":..,"to":"#room" or a name}  (send a copy of a message elsewhere)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -176,7 +177,7 @@ class ChatServer:
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
-                if msg.get("type") in ("msg", "dm", "file_start", "poll") and not me.allow():
+                if msg.get("type") in ("msg", "dm", "file_start", "poll", "forward") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
                 if msg.get("type") == "ping":
@@ -236,6 +237,8 @@ class ChatServer:
                     options = msg.get("options")
                     self.make_poll(me, str(msg.get("question", "")), options if isinstance(options, list) else [],
                                    str(msg.get("to") or ""))
+                elif msg.get("type") == "forward":
+                    self.forward(me, as_int(msg.get("id")), str(msg.get("to", "")))
                 elif msg.get("type") == "vote":
                     self.vote(me, as_int(msg.get("id")), as_int(msg.get("choice")))
         finally:
@@ -406,21 +409,22 @@ class ChatServer:
         for c in self.audience(found[0]):
             c.send(type="poll", id=msg_id, votes=votes)
 
-    def chat(self, me, text, reply_to=None, upload=None, poll=None):
-        text = text.strip()[:500]
-        if not text or not me.room:  # no room for a moment while a deleted room's people move to the lobby
+    def chat(self, me, text, reply_to=None, upload=None, poll=None, room=None):
+        """A room message: to my room, or (forwarding) to `room`."""
+        text, room = text.strip()[:500], room or me.room
+        if not text or not room:  # no room for a moment while a deleted room's people move to the lobby
             return
-        if me.name in self.db.muted_in(me.room):
-            return me.send(type="error", text=f"The owner of #{me.room} has muted you here")
-        reply = self.quote(me.room, reply_to)
+        if me.name in self.db.muted_in(room):
+            return me.send(type="error", text=f"The owner of #{room} has muted you here")
+        reply = self.quote(room, reply_to)
         file = self.store_file(upload)
-        msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
+        msg = {"type": "msg", "room": room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
                "reactions": {}, "reply": reply, "file": file, "poll": poll and {"options": poll, "votes": [[] for _ in poll]}}
         with self.lock:
-            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
+            msg["id"] = self.db.save_message(room, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
             if poll:
                 self.db.save_poll(msg["id"], poll)
-            members = [c for c in self.clients if c.room == me.room]
+            members = [c for c in self.clients if c.room == room]
         for c in members:
             c.send(**msg)
 
@@ -716,6 +720,27 @@ class ChatServer:
                 targets = [c for c in self.clients if c.room == me.room and c is not me]
         for c in targets:
             c.send(type="typing", room=None if to else me.room, **{"from": me.name})
+
+    def forward(self, me, msg_id, to):
+        """Send a copy of a message I can see to a room I may post in ("#room") or to a person."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or not self.can_see(me, found[0]):
+            return me.send(type="error", text="No such message")
+        _, sender, text, file_id = found
+        upload = None
+        if file_id:  # a copy of the file, so deleting the original doesn't break the forwarded one
+            info = self.db.file_info(file_id)
+            upload = {"name": info["name"], "mime": info["mime"], "data": self.db.file_data(file_id)[1]}
+        else:
+            text = f"↪ {sender}: {text}"
+        to = to.strip()
+        if to.startswith("#"):
+            room = to[1:].lower()
+            if room not in self.rooms or not self.can_see(me, room):
+                return me.send(type="error", text=f"You can't post in #{room[:20]}")
+            self.chat(me, text, upload=upload, room=room)
+        else:
+            self.direct(me, to, text, upload=upload)
 
     def stats(self, me):
         with self.lock:
