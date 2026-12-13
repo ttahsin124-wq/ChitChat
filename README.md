@@ -38,6 +38,10 @@ and relays it to the page with Server-Sent Events.
 - **Emoji:** react to any message with 👍 ❤️ 😂 😮 😢 🔥 (click again to take it back), or insert emoji from the 🙂 picker.
 - **Log out**, and signing in from a new tab signs the old tab out.
 - **TLS encryption** between the bridge and the server.
+- **Ping:** the header shows the round trip to the server and back (browser → bridge → TLS TCP → server → back), measured every 5 seconds. It turns red above 300 ms.
+- **Auto-reconnect:** if the connection drops (server restart, Wi-Fi blip, or three pings with no answer) the tab signs in again by itself, waiting 1, 2, 4 … up to 10 seconds between tries, then goes back to the room or private chat you had open and reloads its messages, so nothing sent meanwhile is missed.
+- **Server stats:** "stats" in the header shows who is online, connections since start, bytes received and sent, accounts, rooms, stored messages and uptime, refreshed every 2 seconds.
+- **Phones and laptops on the same Wi-Fi:** `python client.py --lan` (see below).
 
 ## Run
 
@@ -51,6 +55,12 @@ Create an account in one browser tab, and a second account in another tab, to ch
 **Across a LAN:** run `python server.py 0.0.0.0` on one PC. Copy that PC's `cert.pem` (never `key.pem`)
 into each other PC's ChitChat folder, then run `python client.py <server-ip>` there and open
 http://127.0.0.1:8000. Allow port 55555 through the firewall.
+
+**From a phone (or any device) on the same Wi-Fi, with nothing installed:** run `python client.py --lan`
+on the server PC. It prints an address like `https://192.168.0.141:8000`: open that on the phone. In this mode the
+bridge listens on the network and serves HTTPS with the same `cert.pem`/`key.pem`, so passwords don't cross the
+Wi-Fi in plain text. The certificate is self-signed, so the browser warns once: choose Advanced → Proceed.
+Allow port 8000 through the firewall when Windows asks.
 
 ## Files
 
@@ -85,8 +95,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
-| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice) |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes) |
+| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice), `ping` (t), `stats` |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes), `pong` (t), `stats` (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime) |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
