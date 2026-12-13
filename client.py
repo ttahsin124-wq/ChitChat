@@ -5,6 +5,8 @@
 
 Browsers cannot open raw TCP sockets, so this bridge holds one real TCP connection per tab.
 Run:  python client.py [server_host] [server_port] [web_port]   then open http://127.0.0.1:8000
+Add --lan to let phones and laptops on the same Wi-Fi open it too: it then listens on every network
+card and serves HTTPS with cert.pem/key.pem, so passwords don't cross the Wi-Fi in plain text.
 """
 import json
 import secrets
@@ -15,8 +17,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-SERVER = (sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1", int(sys.argv[2]) if len(sys.argv) > 2 else 55555)
-WEB_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8000
+LAN = "--lan" in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != "--lan"]
+SERVER = (ARGS[0] if len(ARGS) > 0 else "127.0.0.1", int(ARGS[1]) if len(ARGS) > 1 else 55555)
+WEB_PORT = int(ARGS[2]) if len(ARGS) > 2 else 8000
 PAGE = Path(__file__).with_name("static") / "index.html"
 # Trust only the server's own self-signed cert (pinning). Hostname checking is off because
 # LAN users connect by IP; the pinned cert still proves we're talking to the real server.
@@ -120,9 +124,43 @@ class Bridge(BaseHTTPRequestHandler):
             sock.close()
 
 
+class LanServer(ThreadingHTTPServer):
+    """The bridge over HTTPS, for other devices on the LAN."""
+    web_tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+
+    def finish_request(self, request, client_address):
+        # TLS handshake runs in the request's own thread so one slow phone can't stall the others
+        request.settimeout(10)
+        try:
+            tls = self.web_tls.wrap_socket(request, server_side=True)
+        except OSError:  # plain http://, or the visitor refused the self-signed cert
+            return
+        with tls:
+            tls.settimeout(None)  # /events stays open for as long as the tab does
+            super().finish_request(tls, client_address)
+
+
+def lan_ip():
+    """This computer's address on the local network (connecting UDP sends no packet; it only picks a route)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
 if __name__ == "__main__":
-    print(f"ChitChat web client: open http://127.0.0.1:{WEB_PORT}   (chat server {SERVER[0]}:{SERVER[1]})")
+    if LAN:
+        LanServer.web_tls.load_cert_chain(Path(__file__).with_name("cert.pem"), Path(__file__).with_name("key.pem"))
+        web = LanServer(("0.0.0.0", WEB_PORT), Bridge)
+        print(f"ChitChat web client on the LAN: open https://{lan_ip()}:{WEB_PORT} on any device on this Wi-Fi\n"
+              f"  (the browser warns about the self-signed certificate: choose Advanced -> Proceed)   "
+              f"chat server {SERVER[0]}:{SERVER[1]}")
+    else:
+        web = ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Bridge)
+        print(f"ChitChat web client: open http://127.0.0.1:{WEB_PORT}   (chat server {SERVER[0]}:{SERVER[1]})")
     try:
-        ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Bridge).serve_forever()
+        web.serve_forever()
     except KeyboardInterrupt:
         pass
