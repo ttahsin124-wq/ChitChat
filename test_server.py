@@ -524,6 +524,25 @@ class ChatTest(unittest.TestCase):
         while "news" in unrb.until("rooms")["unread"]:  # opened: nothing unread any more
             pass
 
+    def test_leave_a_group(self):
+        grpa, grpb = self.peer("grpa"), self.peer("grpb")
+        for p in (grpa, grpb):
+            p.until("joined")
+        grpb.send(type="leave")
+        self.assertEqual(grpb.until("error")["text"], "Only private rooms and groups can be left: just pick another room")
+        grpa.send(type="group", name="club", members=["grpb"])
+        grpa.until("joined", room="club")
+        grpb.send(type="join", room="club")
+        grpb.until("joined", room="club")
+        grpa.send(type="leave")
+        self.assertEqual(grpa.until("error")["text"], "You own #club: delete it instead")
+        grpb.send(type="leave")
+        grpb.until("joined", room="lobby")
+        while "club" in grpb.until("rooms")["groups"]:
+            pass
+        grpb.send(type="join", room="club")
+        self.assertEqual(grpb.until("error")["text"], "#club is a group: only people its owner added can go in")
+
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
         pip.until("joined", room="lobby")

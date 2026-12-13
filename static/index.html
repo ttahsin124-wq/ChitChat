@@ -1041,9 +1041,13 @@
           </form>
           <p class="typing owner-links">
             <button type="button" class="link" id="roomPassBtn">make private</button>
+            <button type="button" class="link" id="removeBtn">remove someone</button>
             <button type="button" class="link" id="roomDeleteBtn">delete room</button>
           </p>
         </div>
+        <p class="typing owner-links" id="chatLinks" hidden><!-- for everyone else: leave a group -->
+          <button type="button" class="link" id="leaveBtn">leave group</button>
+        </p>
         <button type="button" id="pinBar" class="quote" hidden></button>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
@@ -1377,6 +1381,10 @@
     }
     function drawStatus() { // private chat: is the other person online; room: who owns it, and am I muted
       $('ownerBar').hidden = !!dmWith || roomOwner !== me;
+      const canLeave = !dmWith && roomOwner !== me && (privateRooms.has(current) || groupRooms.has(current));
+      $('leaveBtn').hidden = !canLeave;
+      $('leaveBtn').textContent = groupRooms.has(current) ? 'leave group' : 'leave room';
+      $('chatLinks').hidden = !canLeave;
       $('inviteForm').hidden = !privateRooms.has(current) && !groupRooms.has(current); // public rooms need no invitations
       $('roomPassBtn').hidden = groupRooms.has(current); // groups have no password
       $('roomPassBtn').textContent = privateRooms.has(current) ? 'change password' : 'make private';
@@ -1659,6 +1667,13 @@
     $('roomPassBtn').onclick = () => {
       const password = prompt(`New password for #${current} (4 or more characters).\nThe old password stops working; people already in the room keep their access.`);
       if (password) send({ type: 'room_password', password });
+    };
+    $('removeBtn').onclick = () => {
+      const user = prompt(`Remove who from #${current}? They go back to the lobby${privateRooms.has(current) ? ' and lose their access' : ''}.`)?.trim();
+      if (user) send({ type: 'kick', user });
+    };
+    $('leaveBtn').onclick = () => {
+      if (confirm(`Leave #${current}? You'll need ${groupRooms.has(current) ? 'the owner to add you' : 'the password'} to come back.`)) send({ type: 'leave' });
     };
     $('roomDeleteBtn').onclick = () => {
       if (confirm(`Delete #${current} and all its messages for everyone? This can't be undone.`)) send({ type: 'room_delete' });

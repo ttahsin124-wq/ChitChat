@@ -29,6 +29,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"ping","t":..}  (heartbeat: the server echoes t back so the client can time the round trip)
                      {"type":"stats"}  (server numbers: who's online, traffic, uptime)
                      {"type":"forward","id":..,"to":"#room" or a name}  (send a copy of a message elsewhere)
+                     {"type":"leave"}  (leave the private room or group I'm in for good)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -241,6 +242,8 @@ class ChatServer:
                                    str(msg.get("to") or ""))
                 elif msg.get("type") == "forward":
                     self.forward(me, as_int(msg.get("id")), str(msg.get("to", "")))
+                elif msg.get("type") == "leave":
+                    self.leave(me)
                 elif msg.get("type") == "vote":
                     self.vote(me, as_int(msg.get("id")), as_int(msg.get("choice")))
         finally:
@@ -751,6 +754,17 @@ class ChatServer:
             self.chat(me, text, upload=upload, room=room)
         else:
             self.direct(me, to, text, upload=upload)
+
+    def leave(self, me):
+        """Leave a private room or group for good: getting back in needs its password or the owner."""
+        room = me.room
+        owner, private = self.db.room_info(room) if room else (None, False)
+        if not private:
+            return me.send(type="error", text="Only private rooms and groups can be left: just pick another room")
+        if owner == me.name:
+            return me.send(type="error", text=f"You own #{room}: delete it instead")
+        self.db.remove_member(room, me.name)
+        self.join(me, "lobby")  # says "left" in the room, and the group drops out of my room list
 
     def stats(self, me):
         with self.lock:
