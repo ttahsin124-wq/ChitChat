@@ -61,6 +61,13 @@ class ChatTest(unittest.TestCase):
                          "Wrong email or password")
         self.peer("alice", register=False).until("welcome", name="alice")
 
+    def test_reset_forgotten_password(self):
+        self.peer("pia").until("welcome")
+        self.assertTrue(self.server.db.set_password("pia@test.dev", "brand-new-pass"))
+        self.assertFalse(self.server.db.set_password("nobody@test.dev", "brand-new-pass"))
+        self.assertEqual(self.peer("pia", register=False).until("error")["text"], "Wrong email or password")
+        self.peer("pia", register=False, password="brand-new-pass").until("welcome", name="pia")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

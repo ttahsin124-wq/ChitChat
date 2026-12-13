@@ -69,6 +69,17 @@ class Database:
         name, salt, pw_hash = rows[0]
         return name if hmac.compare_digest(self.hash_password(password, salt), pw_hash) else None
 
+    def set_password(self, email, password):
+        """Give an account a new password (fresh salt). Returns False if there's no such email."""
+        salt = os.urandom(16)
+        with self.lock, self.conn:
+            return self.conn.execute("UPDATE users SET salt = ?, pw_hash = ? WHERE email = ?",
+                                     (salt, self.hash_password(password, salt), email)).rowcount == 1
+
+    def accounts(self):
+        """(name, email) of every account, for the reset tool."""
+        return self.query("SELECT name, email FROM users ORDER BY name")
+
     def find_name(self, name):
         """The exact spelling of a user's name (matching ignores case), or None if no such user."""
         rows = self.query("SELECT name FROM users WHERE name = ?", (name,))
