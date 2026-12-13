@@ -447,9 +447,14 @@
     }
 
     #forgotBtn,
-    #logoutBtn,
-    #newCodeBtn {
+    #logoutBtn {
       margin-left: 14px
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      column-gap: 14px
     }
 
     #accountMsg {
@@ -770,8 +775,10 @@
               placeholder="current password" aria-label="Current password" autocomplete="current-password" required></label>
           <label class="prompt"><span>*</span><input id="newPass" type="password" maxlength="128"
               placeholder="new password" aria-label="New password" autocomplete="new-password" required></label>
-          <button class="action">change password -&gt;</button>
-          <button type="button" class="action" id="newCodeBtn">new recovery code -&gt;</button>
+          <div class="actions">
+            <button class="action">change password -&gt;</button>
+            <button type="button" class="action" id="newCodeBtn">new recovery code -&gt;</button>
+          </div>
         </form>
         <p id="accountMsg" role="status"></p>
       </div>
