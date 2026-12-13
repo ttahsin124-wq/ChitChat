@@ -68,6 +68,22 @@ button, input { font:inherit; color:inherit; letter-spacing:inherit; text-transf
 .sys { color:var(--muted); font-size:11px } .sys.err { color:#ff8fa3 }
 @keyframes in { from { opacity:0; transform:translateY(6px); filter:blur(3px) } }
 
+/* custom cursor: dot snaps to the pointer, ring trails behind and stretches with speed */
+html.fancy, html.fancy * { cursor:none !important }
+.cursor { position:fixed; left:0; top:0; z-index:20; pointer-events:none; opacity:0; transition:opacity .3s }
+.cursor.on { opacity:1 }
+.ring { position:absolute; left:0; top:0; width:34px; height:34px; border:1px solid var(--accent); border-radius:50%;
+        transition:width .25s, height .25s, background-color .25s, border-radius .25s }
+.cursor[data-mode="link"] .ring { width:66px; height:66px; background-color:rgba(170,136,255,.14) }
+.cursor[data-mode="text"] .ring { width:3px; height:22px; border-radius:2px; border:0; background-color:var(--accent) }
+.cursor.press .ring { animation:press .45s ease-out }
+@keyframes press { 40% { width:18px; height:18px; background-color:rgba(170,136,255,.5) } }
+.cursor .label { position:absolute; transform:translate(-50%,-50%); font-size:10px; color:#fff; opacity:0; transition:opacity .2s; white-space:nowrap }
+.cursor[data-mode="link"] .label { opacity:1 }
+.dot { position:fixed; left:-3px; top:-3px; width:6px; height:6px; border-radius:50%; background:#fff; mix-blend-mode:difference;
+       z-index:21; pointer-events:none; opacity:0 }
+.cursor.on + .dot { opacity:1 }
+
 @media (max-width:1100px) { .about { right:24px; width:320px } }
 @media (max-width:760px) {
   .tags { display:none }
@@ -119,6 +135,9 @@ button, input { font:inherit; color:inherit; letter-spacing:inherit; text-transf
     </div>
   </section>
 </div>
+
+<div class="cursor" id="cursor" aria-hidden="true"><div class="ring" id="ring"></div><div class="label" id="cursorLabel"></div></div>
+<div class="dot" id="dot" aria-hidden="true"></div>
 
 <script type="module">
 const $ = id => document.getElementById(id);
@@ -230,6 +249,28 @@ $('newRoom').onsubmit = e => {
 const pointer = { x: innerWidth / 2, y: innerHeight / 2, px: innerWidth / 2, py: innerHeight / 2, moved: false };
 addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; pointer.moved = true; });
 
+if (matchMedia('(pointer: fine)').matches) {
+  document.documentElement.classList.add('fancy');
+  const cur = $('cursor'), ring = $('ring'), dot = $('dot'), label = $('cursorLabel');
+  let rx = pointer.x, ry = pointer.y;
+  addEventListener('pointermove', e => {
+    cur.classList.add('on');
+    dot.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
+    const t = e.target.closest?.('input, button, a');
+    cur.dataset.mode = !t ? '' : t.matches('input') ? 'text' : 'link';
+    label.textContent = t?.dataset.cursor || '';
+  });
+  document.documentElement.addEventListener('pointerleave', () => cur.classList.remove('on'));
+  addEventListener('pointerdown', () => { cur.classList.remove('press'); void cur.offsetWidth; cur.classList.add('press'); });
+  (function follow() {
+    rx += (pointer.x - rx) * .18; ry += (pointer.y - ry) * .18;
+    const dx = pointer.x - rx, dy = pointer.y - ry;
+    const stretch = cur.dataset.mode ? 0 : Math.min(Math.hypot(dx, dy) / 70, .9);
+    cur.style.transform = `translate(${rx}px,${ry}px)`;
+    ring.style.transform = `translate(-50%,-50%) rotate(${Math.atan2(dy, dx)}rad) scale(${1 + stretch},${1 - stretch * .45})`;
+    requestAnimationFrame(follow);
+  })();
+}
 
 // ---------------- particle cloud + cursor fluid. Chat works without it. ----------------
 Promise.all([import('three'), import('three/addons/misc/GPUComputationRenderer.js')])
