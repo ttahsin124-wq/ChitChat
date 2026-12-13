@@ -20,6 +20,11 @@ and relays it to the page with Server-Sent Events.
 - **Typing indicator:** shows "bob typing…" for the conversation on screen.
 - **Edit and delete:** point at your own message to edit it (marked "edited") or delete it for everyone. The server checks that it's really yours.
 - **Find people:** search by any part of a name. ● online, ○ offline. Click a result to chat privately.
+- **Online and last seen:** a private chat shows "● online" or "last seen 5 min ago" under the name; search results show it too.
+- **Read receipts:** your private messages show ✓ when sent and ✓✓ once the other person has read them.
+- **Reply:** point at a message and click "reply"; your answer shows a short quote of it (click the quote to jump there).
+- **Account page:** change your password, or get a new recovery code if you lost yours. Both ask for your current password.
+- **Notifications:** while the tab is in the background its title counts new messages, like "(3) ChitChat", and a soft ding plays. A private message from someone whose chat isn't open also dings.
 - **Emoji:** react to any message with 👍 ❤️ 😂 😮 😢 🔥 (click again to take it back), or insert emoji from the 🙂 picker.
 - **Log out**, and signing in from a new tab signs the old tab out.
 - **TLS encryption** between the bridge and the server.
@@ -70,8 +75,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
-| client → server, after that | `join` (room), `msg` (text), `dm` (to, text), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji) |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions` |
+| client → server, after that | `join` (room), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code) |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
