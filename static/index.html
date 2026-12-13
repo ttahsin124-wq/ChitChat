@@ -722,6 +722,7 @@
           <h2 class="blend" id="roomName">[#lobby]</h2>
           <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
         </div>
+        <p id="status" class="typing" hidden></p>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
             id="cancelEdit">cancel</button></p>
@@ -858,6 +859,9 @@
       } else if (m.type === 'dm_history' && m.with === dmWith) {
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
+        seen[m.with] = m; drawStatus();
+      } else if (m.type === 'presence') {
+        seen[m.name] = m; drawStatus();
       } else if (m.type === 'search_results') {
         renderResults(m);
       } else if (m.type === 'reactions') {
@@ -894,7 +898,7 @@
       if (m.q !== $('findInput').value.trim()) return; // an older answer arrived after newer typing
       if (!m.users.length) return $('results').replaceChildren(el('span', 'hint', 'no one found'));
       $('results').replaceChildren(...m.users.map(u => {
-        const chip = el('button', 'chip', `${u.online ? '●' : '○'} ${u.name}`);
+        const chip = el('button', 'chip', `${u.online ? '●' : '○'} ${u.name}${u.online || !u.last_seen ? '' : ' · ' + ago(u.last_seen)}`);
         chip.type = 'button';
         chip.dataset.cursor = 'dm';
         chip.setAttribute('aria-label', `Private chat with ${u.name}, ${u.online ? 'online' : 'offline'}`);
@@ -902,6 +906,22 @@
         return chip;
       }));
     }
+
+    // ---- online / last seen: shown under the name of the person in a private chat ----
+    const seen = {}; // name -> { online, last_seen } from the server
+    function ago(ts) {
+      const s = Date.now() / 1000 - ts;
+      if (s < 60) return 'just now';
+      if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+      return new Date(ts * 1000).toLocaleDateString();
+    }
+    function drawStatus() {
+      const p = dmWith && seen[dmWith];
+      $('status').hidden = !dmWith;
+      $('status').textContent = !p ? '' : p.online ? '● online' : p.last_seen ? `last seen ${ago(p.last_seen)}` : 'offline';
+    }
+    setInterval(drawStatus, 30000); // keeps "5 min ago" up to date
 
     // ---- emoji picker by the input: click an emoji to type it where the cursor is ----
     // one string per group, emoji separated by spaces (some emoji are several characters, so we split on spaces)
@@ -982,6 +1002,7 @@
     function showRoom() {
       clearTyping(); stopEdit();
       dmWith = null;
+      drawStatus();
       $('roomName').textContent = `[#${current}]`;
       $('msgInput').placeholder = 'message';
       $('messages').replaceChildren();
@@ -994,6 +1015,7 @@
       dmWith = name;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;
+      drawStatus();
       $('msgInput').placeholder = `message ${name} privately`;
       $('messages').replaceChildren();
       send({ type: 'dm_open', with: name }); // the server replies with dm_history

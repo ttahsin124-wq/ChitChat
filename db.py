@@ -23,10 +23,8 @@ class Database:
                           pw_hash BLOB NOT NULL,
                           created REAL NOT NULL,
                           recovery BLOB)""")  # SHA-256 of the account's recovery code (NULL = none yet)
-        try:  # databases made before recovery codes existed lack the column
-            self.query("ALTER TABLE users ADD COLUMN recovery BLOB")
-        except sqlite3.OperationalError:
-            pass  # already there
+        self.add_column("users", "recovery BLOB")
+        self.add_column("users", "last_seen REAL")  # when they last went offline
         self.query("CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY)")
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
@@ -35,10 +33,7 @@ class Database:
                           text   TEXT NOT NULL,
                           ts     REAL NOT NULL,
                           edited INTEGER NOT NULL DEFAULT 0)""")
-        try:  # databases made before editing existed lack the column
-            self.query("ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass  # already there
+        self.add_column("messages", "edited INTEGER NOT NULL DEFAULT 0")
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
         self.query("""CREATE TABLE IF NOT EXISTS reactions (
                           message_id INTEGER NOT NULL,
@@ -49,6 +44,13 @@ class Database:
     def query(self, sql, args=()):
         with self.lock, self.conn:  # "with conn" saves the change (or undoes it if something fails)
             return self.conn.execute(sql, args).fetchall()
+
+    def add_column(self, table, column):
+        """Databases made by an older ChitChat lack newer columns: add one if it's missing."""
+        try:
+            self.query(f"ALTER TABLE {table} ADD COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass  # already there
 
     @staticmethod
     def hash_password(password, salt):
@@ -108,6 +110,14 @@ class Database:
     def accounts(self):
         """(name, email) of every account, for the reset tool."""
         return self.query("SELECT name, email FROM users ORDER BY name")
+
+    def set_last_seen(self, name, ts):
+        self.query("UPDATE users SET last_seen = ? WHERE name = ?", (ts, name))
+
+    def last_seen(self, name):
+        """When this person last went offline (a Unix time), or None if never."""
+        rows = self.query("SELECT last_seen FROM users WHERE name = ?", (name,))
+        return rows[0][0] if rows else None
 
     def find_name(self, name):
         """The exact spelling of a user's name (matching ignores case), or None if no such user."""

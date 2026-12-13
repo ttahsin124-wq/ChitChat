@@ -13,6 +13,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"search","q":..}  (find people by name)
                      {"type":"react","id":..,"emoji":..}  (toggle an emoji reaction)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
+                     | presence (someone came online / went offline, with last_seen)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -125,6 +126,7 @@ class ChatServer:
             # recovery_code is shown once: for a new account, an older one without a code, or after a reset
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
             self.join(me, "lobby")
+            self.announce(name)
             while (msg := read(lines)) is not None:
                 if msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")))
@@ -148,6 +150,9 @@ class ChatServer:
             with self.lock:
                 self.clients.discard(me)
             sock.close()
+            if me.name and not me.replaced:  # really gone (not just moved to a newer session)
+                self.db.set_last_seen(me.name, time.time())
+                self.announce(me.name)
             if me.room:
                 if not me.replaced:  # a replaced session's user is still here in the new one
                     self.room_event(me.room, f"{me.name} left")
@@ -244,7 +249,7 @@ class ChatServer:
             return me.send(type="error", text="No such user")
         history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m}
                    for m in self.load(dm_key(me.name, other))]
-        me.send(type="dm_history", **{"with": other, "messages": history})
+        me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other))
 
     def load(self, key):
         """The saved messages of a room (or private chat) as dicts ready to send."""
@@ -299,10 +304,22 @@ class ChatServer:
     def search(self, me, q):
         """Find people by any part of their name, and say who is online right now."""
         q = q.strip()[:16]
-        with self.lock:
-            online = {c.name for c in self.clients}
         found = [name for name in self.db.search_users(q) if name != me.name] if q else []
-        me.send(type="search_results", q=q, users=[{"name": n, "online": n in online} for n in found])
+        me.send(type="search_results", q=q, users=[{"name": n, **self.presence(n)} for n in found])
+
+    def presence(self, name):
+        """Is this person online now, and if not, when were they last seen?"""
+        with self.lock:
+            online = any(c.name == name for c in self.clients)
+        return {"online": online, "last_seen": None if online else self.db.last_seen(name)}
+
+    def announce(self, name):
+        """Tell everyone that `name` just came online or went offline."""
+        status = self.presence(name)
+        with self.lock:
+            everyone = list(self.clients)
+        for c in everyone:
+            c.send(type="presence", name=name, **status)
 
     def typing(self, me, to):
         """Tell others that `me` is typing: everyone in my room, or one person in a private chat."""

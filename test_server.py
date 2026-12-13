@@ -4,6 +4,7 @@ import socket
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -81,6 +82,18 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(reset(code).until("error")["text"], "Wrong email or recovery code")  # old code used up
         self.peer("quinn", register=False, password="brand-new-pass").until("welcome", name="quinn")
 
+    def test_presence_online_and_last_seen(self):
+        rex = self.peer("rex")
+        rex.until("joined")
+        sal = self.peer("sal")
+        self.assertTrue(rex.until("presence", name="sal")["online"])
+        sal.sock.shutdown(socket.SHUT_RDWR)  # sal goes offline
+        gone = rex.until("presence", name="sal")
+        self.assertFalse(gone["online"])
+        self.assertAlmostEqual(gone["last_seen"], time.time(), delta=10)
+        rex.send(type="search", q="sal")
+        self.assertEqual(rex.until("search_results")["users"], [{"name": "sal", **{k: gone[k] for k in ("online", "last_seen")}}])
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")
@@ -157,7 +170,7 @@ class ChatTest(unittest.TestCase):
         mia = self.peer("mia")
         mia.until("joined")
         mia.send(type="search", q="MOO")
-        self.assertEqual(mia.until("search_results")["users"], [{"name": "zara_moon", "online": True}])
+        self.assertEqual(mia.until("search_results")["users"], [{"name": "zara_moon", "online": True, "last_seen": None}])
         mia.send(type="search", q="nobody-like-this")
         self.assertEqual(mia.until("search_results")["users"], [])
 
