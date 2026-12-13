@@ -366,10 +366,10 @@ function initScene(THREE, GPUComputationRenderer) {
       p.z = sqrt(p.z * p.z + 0.0215) - sqrt(0.012);                     // soft front/back mirror seam
       p = p.yzx;                                                        // quaternion (.5,.5,.5,.5) = axis cycle
       float a = atan(p.y, p.x);
-      vec2 q = vec2(length(p.xy) - 0.4, p.z - 0.06 * sin(a * 2.0));
+      vec2 q = vec2(length(p.xy) - 0.3, p.z - 0.05 * sin(a * 2.0));
       float t = a * 0.5 + 0.35 * sin(a * 2.0);                          // twist along the ring
       q = mat2(cos(t), -sin(t), sin(t), cos(t)) * q;
-      float lobe = 0.12 + 0.045 * sin(a * 3.0 + 1.0);
+      float lobe = 0.1 + 0.04 * sin(a * 3.0 + 1.0);
       return (length(q * vec2(1.0, 1.7)) - lobe) * 0.7;
     }
     vec3 sdfNormal(vec3 p) {
