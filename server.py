@@ -9,7 +9,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
                      {"type":"typing"}  or  {"type":"typing","to":..}
                      {"type":"edit","id":..,"text":..}  /  {"type":"delete","id":..}  (own messages only)
-  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted
+                     {"type":"search","q":..}  (find people by name)
+  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -135,6 +136,8 @@ class ChatServer:
                     self.edit(me, as_int(msg.get("id")), str(msg.get("text", "")))
                 elif msg.get("type") == "delete":
                     self.delete(me, as_int(msg.get("id")))
+                elif msg.get("type") == "search":
+                    self.search(me, str(msg.get("q", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -267,6 +270,14 @@ class ChatServer:
             self.db.delete_message(msg_id)
             for c in self.audience(key):
                 c.send(type="deleted", id=msg_id)
+
+    def search(self, me, q):
+        """Find people by any part of their name, and say who is online right now."""
+        q = q.strip()[:16]
+        with self.lock:
+            online = {c.name for c in self.clients}
+        found = [name for name in self.db.search_users(q) if name != me.name] if q else []
+        me.send(type="search_results", q=q, users=[{"name": n, "online": n in online} for n in found])
 
     def typing(self, me, to):
         """Tell others that `me` is typing: everyone in my room, or one person in a private chat."""

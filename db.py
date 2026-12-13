@@ -69,6 +69,12 @@ class Database:
         rows = self.query("SELECT name FROM users WHERE name = ?", (name,))
         return rows[0][0] if rows else None
 
+    def search_users(self, text, limit=10):
+        """Names containing `text` anywhere, ignoring case (instr = "position of text inside name")."""
+        rows = self.query("SELECT name FROM users WHERE instr(lower(name), lower(?)) > 0 ORDER BY name LIMIT ?",
+                          (text, limit))
+        return [name for (name,) in rows]
+
     # ---- rooms and messages ----
     def add_room(self, name):
         self.query("INSERT OR IGNORE INTO rooms VALUES (?)", (name,))

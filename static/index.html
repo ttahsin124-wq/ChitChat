@@ -120,13 +120,26 @@
     }
 
     .tags {
-      top: 120px;
+      top: 96px;
       left: 24px;
       width: 320px;
+      pointer-events: auto
+    }
+
+    .chips {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      pointer-events: auto
+      margin-top: 10px
+    }
+
+    .chips:empty {
+      display: none
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 11px
     }
 
     .chip {
@@ -206,7 +219,7 @@
     }
 
     .list {
-      top: 250px;
+      top: 270px;
       left: 24px;
       bottom: 0;
       width: 320px;
@@ -586,7 +599,14 @@
     </header>
     <div class="counter" id="counter" title="People in this room">00</div>
 
-    <nav class="tags" id="users" aria-label="People in this room" hidden></nav>
+    <div class="tags" id="people" hidden>
+      <form class="prompt" id="finder" role="search">
+        <span>⌕</span><input id="findInput" maxlength="16" placeholder="find people" aria-label="Find people by name"
+          autocomplete="off">
+      </form>
+      <div class="chips" id="results" aria-live="polite"></div>
+      <nav class="chips" id="users" aria-label="People in this room"></nav>
+    </div>
 
     <div class="list" id="list" hidden>
       <div id="rooms"></div>
@@ -684,7 +704,7 @@
       finally { $('authSubmit').disabled = false; }
       $('passInput').value = '';
       $('loginView').hidden = true;
-      $('chatView').hidden = $('list').hidden = $('users').hidden = false;
+      $('chatView').hidden = $('list').hidden = $('people').hidden = false;
       const es = new EventSource('/events?sid=' + sid);
       es.onmessage = ev => handle(JSON.parse(ev.data));
       es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };
@@ -724,6 +744,8 @@
       } else if (m.type === 'dm_history' && m.with === dmWith) {
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
+      } else if (m.type === 'search_results') {
+        renderResults(m);
       } else if (m.type === 'edited' || m.type === 'deleted') {
         const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
         if (m.type === 'edited') {
@@ -738,6 +760,28 @@
       } else if (m.type === 'error') {
         note(m.text, true);
       }
+    }
+
+    // ---- find people: type part of a name, click a result to chat privately ----
+    let searchTimer;
+    $('finder').onsubmit = e => e.preventDefault();
+    $('findInput').addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const q = $('findInput').value.trim();
+      if (!q) return $('results').replaceChildren();
+      searchTimer = setTimeout(() => send({ type: 'search', q }), 250); // ask once typing pauses
+    });
+    function renderResults(m) {
+      if (m.q !== $('findInput').value.trim()) return; // an older answer arrived after newer typing
+      if (!m.users.length) return $('results').replaceChildren(el('span', 'hint', 'no one found'));
+      $('results').replaceChildren(...m.users.map(u => {
+        const chip = el('button', 'chip', `${u.online ? '●' : '○'} ${u.name}`);
+        chip.type = 'button';
+        chip.dataset.cursor = 'dm';
+        chip.setAttribute('aria-label', `Private chat with ${u.name}, ${u.online ? 'online' : 'offline'}`);
+        chip.onclick = () => { $('findInput').value = ''; $('results').replaceChildren(); openDm(u.name); };
+        return chip;
+      }));
     }
 
     // ---- editing: the message goes back into the input; Enter saves, Esc cancels ----

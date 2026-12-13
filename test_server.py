@@ -131,6 +131,16 @@ class ChatTest(unittest.TestCase):
         history = kim.until("joined", room="lobby")["history"]
         self.assertNotIn(msg_id, [m["id"] for m in history])
 
+    def test_search_finds_people_by_part_of_name(self):
+        zara = self.peer("zara_moon")  # kept in a variable so the connection stays open (online)
+        zara.until("joined")
+        mia = self.peer("mia")
+        mia.until("joined")
+        mia.send(type="search", q="MOO")
+        self.assertEqual(mia.until("search_results")["users"], [{"name": "zara_moon", "online": True}])
+        mia.send(type="search", q="nobody-like-this")
+        self.assertEqual(mia.until("search_results")["users"], [])
+
     def test_history_survives_restart(self):
         db_path = Path(self.tmp.name) / "restart.db"
         first = start_server(db_path)
