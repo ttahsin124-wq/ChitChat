@@ -213,8 +213,8 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(eli.until("muted")["muted"], [])
 
         dee.send(type="kick", user="eli")
-        self.assertEqual(eli.until("error")["text"], "dee removed you from #dees-room")
         eli.until("joined", room="lobby")
+        self.assertEqual(eli.until("error")["text"], "dee removed you from #dees-room")
 
     def test_rate_limit_stops_spam(self):
         fin, gil = self.peer("fin"), self.peer("gil")

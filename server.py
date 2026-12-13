@@ -471,8 +471,8 @@ class ChatServer:
         if targets:
             self.room_event(room, f"{me.name} removed {user} from the room")
         for c in targets:
-            c.send(type="error", text=f"{me.name} removed you from #{room}")
             self.join(c, "lobby")
+            c.send(type="error", text=f"{me.name} removed you from #{room}")  # after the move, so it shows in the lobby
 
     def mute(self, me, user, on):
         room, user = me.room, self.moderate(me, user)
