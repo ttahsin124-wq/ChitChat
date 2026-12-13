@@ -552,6 +552,22 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(cola.until("colors")["colors"], {"cola": "#5fd69a"})
         self.assertEqual(self.peer("colb").until("colors")["colors"].get("cola"), "#5fd69a")  # sent at sign-in
 
+    def test_profile_pictures(self):
+        pic, vid = self.peer("pic"), self.peer("vid")
+        for p in (pic, vid):
+            p.until("joined")
+        jpeg = base64.b64encode(b"\xff\xd8\xff\xe0" + b"x" * 100).decode()
+        pic.send(type="picture", data=base64.b64encode(b"\x89PNG not a jpeg").decode())
+        self.assertEqual(pic.until("account")["text"], "Profile pictures must be a JPEG up to 32 KB")
+        pic.send(type="picture", data=base64.b64encode(b"\xff\xd8\xff" + b"x" * 40_000).decode())
+        self.assertEqual(pic.until("account")["text"], "Profile pictures must be a JPEG up to 32 KB")
+        pic.send(type="picture", data=jpeg)
+        self.assertEqual(pic.until("account")["text"], "Profile picture saved")
+        self.assertEqual(vid.until("pictures")["pictures"], {"pic": jpeg})
+        self.assertEqual(self.peer("wyn").until("pictures")["pictures"].get("pic"), jpeg)  # sent at sign-in
+        pic.send(type="picture", data="")
+        self.assertEqual(vid.until("pictures")["pictures"], {"pic": None})
+
     def test_block_private_messages(self):
         blka, blkb = self.peer("blka"), self.peer("blkb")
         self.assertEqual(blkb.until("blocked")["names"], [])

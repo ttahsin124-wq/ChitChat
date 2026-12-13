@@ -27,6 +27,7 @@ class Database:
         self.add_column("users", "recovery BLOB")
         self.add_column("users", "last_seen REAL")  # when they last went offline
         self.add_column("users", "color TEXT")  # avatar color they picked (NULL = one picked from their name)
+        self.add_column("users", "picture BLOB")  # profile picture: a small JPEG (NULL = colored letter instead)
         self.query("""CREATE TABLE IF NOT EXISTS blocks (
                           user    TEXT NOT NULL,
                           blocked TEXT NOT NULL,
@@ -169,6 +170,13 @@ class Database:
     def colors(self):
         """{name: color} of everyone who picked an avatar color."""
         return dict(self.query("SELECT name, color FROM users WHERE color IS NOT NULL"))
+
+    def set_picture(self, name, jpeg):
+        self.query("UPDATE users SET picture = ? WHERE name = ?", (jpeg, name))
+
+    def pictures(self):
+        """{name: JPEG bytes} of everyone with a profile picture."""
+        return dict(self.query("SELECT name, picture FROM users WHERE picture IS NOT NULL"))
 
     def set_blocked(self, user, other, on):
         if on:

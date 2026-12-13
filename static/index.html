@@ -182,13 +182,30 @@
     .avatar {
       display: inline-grid;
       place-items: center;
-      width: 22px;
-      height: 22px;
+      width: 26px;
+      height: 26px;
       border-radius: 50%;
       margin-right: 8px;
       color: #111;
       font-size: 11px;
       vertical-align: middle
+    }
+
+    .avatar.pic {
+      background-size: cover !important;
+      background-position: center !important;
+      color: transparent /* the letter stays for screen size, hidden behind the picture */
+    }
+
+    #pictureInput+p {
+      margin-top: 1.4em
+    }
+
+    .avatar.big {
+      width: 64px;
+      height: 64px;
+      font-size: 26px;
+      margin: 8px 0
     }
 
     #colorPick {
@@ -1106,7 +1123,14 @@
           </div>
         </form>
         <p id="accountMsg" role="status"></p>
-        <p>Your color (the circle beside your messages):</p>
+        <p>Your profile picture (beside your messages):</p>
+        <div id="myAvatar"></div>
+        <div class="actions">
+          <button type="button" class="action" id="pictureBtn">choose picture -&gt;</button>
+          <button type="button" class="action" id="pictureRemove">remove picture</button>
+        </div>
+        <input type="file" id="pictureInput" accept="image/*" hidden>
+        <p>Your color (used when there is no picture):</p>
         <div id="colorPick" role="group" aria-label="Your avatar color"></div>
         <button type="button" class="action" id="themeBtn">light theme -&gt;</button>
       </div>
@@ -1206,6 +1230,7 @@
     let roomUnread = {}; // room -> messages there I haven't seen yet
     let blocked = new Set(); // people whose private messages I've blocked
     const colors = {}; // name -> avatar color they picked
+    const pictures = {}; // name -> profile picture as a data: URL
 
     // one form for three jobs: sign in, create account (adds the name field),
     // and reset password (adds the recovery code field; the password box takes the new password)
@@ -1339,7 +1364,14 @@
         renderRooms();
       } else if (m.type === 'colors') {
         Object.assign(colors, m.colors);
-        document.querySelectorAll('.avatar').forEach(a => a.style.background = colorOf(a.dataset.user));
+        document.querySelectorAll('.avatar').forEach(paintAvatar);
+        drawColorPick();
+      } else if (m.type === 'pictures') {
+        for (const [name, data] of Object.entries(m.pictures)) {
+          if (data) pictures[name] = `data:image/jpeg;base64,${data}`; // the server only accepts real JPEGs
+          else delete pictures[name];
+        }
+        document.querySelectorAll('.avatar').forEach(paintAvatar);
         drawColorPick();
       } else if (m.type === 'blocked') {
         blocked = new Set(m.names);
@@ -1999,15 +2031,22 @@
     // ---- avatars: a colored circle with the first letter; the color is picked on the account page ----
     const COLORS = ['#aa88ff', '#ff7eb6', '#6ec8ff', '#5fd69a', '#f2c94c', '#ff9a5c', '#3ccfcf', '#ff6b6b']; // must match the server
     const colorOf = name => colors[name] || COLORS[[...name].reduce((h, c) => h + c.charCodeAt(0), 0) % COLORS.length];
-    function avatar(name) {
-      const a = el('span', 'avatar', name[0].toUpperCase());
+    function avatar(name, cls = '') {
+      const a = el('span', 'avatar ' + cls, name[0].toUpperCase());
       a.dataset.user = name;
-      a.style.background = colorOf(name);
       a.setAttribute('aria-hidden', 'true');
+      return paintAvatar(a);
+    }
+    function paintAvatar(a) { // their picture if they have one, otherwise their color
+      const pic = pictures[a.dataset.user];
+      a.style.background = pic ? `url("${pic}")` : colorOf(a.dataset.user);
+      a.classList.toggle('pic', !!pic);
       return a;
     }
     function drawColorPick() {
       if (!me) return;
+      $('myAvatar').replaceChildren(avatar(me, 'big'));
+      $('pictureRemove').hidden = !pictures[me];
       $('colorPick').replaceChildren(...COLORS.map(color => {
         const b = el('button');
         b.type = 'button';
@@ -2018,6 +2057,19 @@
         return b;
       }));
     }
+    // profile picture: shrunk here to a 128x128 JPEG (center square), so any photo fits the server's 32 KB limit
+    $('pictureBtn').onclick = () => $('pictureInput').click();
+    $('pictureInput').onchange = async () => {
+      const file = $('pictureInput').files[0];
+      $('pictureInput').value = '';
+      if (!file) return;
+      let img;
+      try { img = await createImageBitmap(file); } catch { return note('That file is not a picture the browser can read', true); }
+      const side = Math.min(img.width, img.height), canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+      canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+      send({ type: 'picture', data: canvas.toDataURL('image/jpeg', .85).split(',')[1] });
+    };
+    $('pictureRemove').onclick = () => send({ type: 'picture', data: '' });
     const drawTheme = () => $('themeBtn').textContent = document.documentElement.classList.contains('light') ? 'dark theme ->' : 'light theme ->';
     $('themeBtn').onclick = () => {
       localStorage.theme = document.documentElement.classList.toggle('light') ? 'light' : 'dark';

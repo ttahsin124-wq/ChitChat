@@ -31,6 +31,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"forward","id":..,"to":"#room" or a name}  (send a copy of a message elsewhere)
                      {"type":"leave"}  (leave the private room or group I'm in for good)
                      {"type":"color","color":one of COLORS}  /  {"type":"block","user":..,"on":true|false}
+                     {"type":"picture","data":<base64 JPEG, or "" to remove>}  (profile picture)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -39,6 +40,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
                      | unread (room: a new message in a room I'm not in) | colors ({name: color}) | blocked (names)
+                     | pictures ({name: base64 JPEG, or null once removed})
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -70,6 +72,7 @@ MAX_LINE = 65536  # bytes per line; a longer line disconnects the client
 MAX_FILE = 2 * 1024 * 1024  # biggest file people can share (2 MB)
 CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON line under MAX_LINE
 COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3ccfcf", "#ff6b6b")  # avatar colors
+MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
@@ -180,11 +183,13 @@ class ChatServer:
             # recovery_code is shown once: for a new account, an older one without a code, or after a reset
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
             me.send(type="colors", colors=self.db.colors())
+            # shortcut: everyone's picture at sign-in (~10 KB each) is fine for a class-sized server; fetch on demand if it grows
+            me.send(type="pictures", pictures={n: base64.b64encode(p).decode() for n, p in self.db.pictures().items()})
             me.send(type="blocked", names=self.db.blocked_by(name))
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
-                if msg.get("type") in ("msg", "dm", "file_start", "poll", "forward") and not me.allow():
+                if msg.get("type") in ("msg", "dm", "file_start", "poll", "forward", "picture") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
                 if msg.get("type") == "ping":
@@ -250,6 +255,8 @@ class ChatServer:
                     self.leave(me)
                 elif msg.get("type") == "color":
                     self.set_color(me, str(msg.get("color", "")))
+                elif msg.get("type") == "picture":
+                    self.set_picture(me, str(msg.get("data", "")))
                 elif msg.get("type") == "block":
                     self.block(me, str(msg.get("user", "")), msg.get("on") is True)
                 elif msg.get("type") == "vote":
@@ -786,6 +793,23 @@ class ChatServer:
             everyone = list(self.clients)
         for c in everyone:
             c.send(type="colors", colors={me.name: color})
+
+    def set_picture(self, me, data):
+        """Set (or with "" remove) my profile picture, and show it to everyone."""
+        jpeg = None
+        if data:
+            try:
+                jpeg = base64.b64decode(data, validate=True)
+            except ValueError:
+                return me.send(type="account", ok=False, text="That picture arrived damaged; please try again")
+            if not jpeg.startswith(b"\xff\xd8\xff") or len(jpeg) > MAX_PICTURE:  # JPEG files start with FF D8 FF
+                return me.send(type="account", ok=False, text="Profile pictures must be a JPEG up to 32 KB")
+        self.db.set_picture(me.name, jpeg)
+        me.send(type="account", ok=True, text="Profile picture saved" if jpeg else "Profile picture removed")
+        with self.lock:
+            everyone = list(self.clients)
+        for c in everyone:
+            c.send(type="pictures", pictures={me.name: data or None})
 
     def block(self, me, user, on):
         """Stop (or allow again) private messages from `user` to me."""
