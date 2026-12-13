@@ -98,6 +98,15 @@ class ChatTest(unittest.TestCase):
         gus.send(type="dm_open", **{"with": "fay"})
         self.assertEqual([m["text"] for m in gus.until("dm_history")["messages"]], ["psst"])
 
+    def test_typing_is_relayed(self):
+        ida, jon = self.peer("ida"), self.peer("jon")
+        ida.until("joined")
+        jon.until("joined")
+        jon.send(type="typing")
+        self.assertEqual(ida.until("typing")["from"], "jon")
+        jon.send(type="typing", to="ida")
+        self.assertIsNone(ida.until("typing")["room"])  # room None = typing in a private chat
+
     def test_history_survives_restart(self):
         db_path = Path(self.tmp.name) / "restart.db"
         first = start_server(db_path)

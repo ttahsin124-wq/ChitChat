@@ -7,7 +7,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      or {"type":"login","email":..,"password":..}  (first line), then
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
-  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history
+                     {"type":"typing"}  or  {"type":"typing","to":..}
+  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -122,6 +123,8 @@ class ChatServer:
                     self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")))
                 elif msg.get("type") == "dm_open":
                     self.open_dm(me, str(msg.get("with", "")))
+                elif msg.get("type") == "typing":
+                    self.typing(me, str(msg["to"]) if msg.get("to") else None)
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -219,6 +222,16 @@ class ChatServer:
         history = [{"type": "dm", "from": sender, "to": other if sender == me.name else me.name, "text": text, "ts": ts}
                    for sender, text, ts in self.db.recent_messages(dm_key(me.name, other))]
         me.send(type="dm_history", **{"with": other, "messages": history})
+
+    def typing(self, me, to):
+        """Tell others that `me` is typing: everyone in my room, or one person in a private chat."""
+        with self.lock:
+            if to:
+                targets = [c for c in self.clients if c.name == to]
+            else:
+                targets = [c for c in self.clients if c.room == me.room and c is not me]
+        for c in targets:
+            c.send(type="typing", room=None if to else me.room, **{"from": me.name})
 
     def room_event(self, room, text):
         with self.lock:

@@ -141,6 +141,13 @@
       color: #000
     }
 
+    .typing {
+      color: var(--muted);
+      font-size: 11px;
+      min-height: 1.35em;
+      margin-bottom: 4px
+    }
+
     button.chip {
       transition: background .3s
     }
@@ -566,6 +573,7 @@
       <div id="chatView" hidden>
         <h2 class="blend" id="roomName">[#lobby]</h2>
         <ol id="messages" aria-live="polite"></ol>
+        <p id="typing" class="typing" aria-live="polite"></p>
         <form id="sendForm" class="prompt">
           <span>&gt;</span><input id="msgInput" maxlength="500" placeholder="message" aria-label="Message"
             autocomplete="off">
@@ -647,7 +655,12 @@
         current = m.room;
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
+      } else if (m.type === 'typing') {
+        // only show it for the conversation on screen
+        const onScreen = m.room ? (!dmWith && m.room === current) : dmWith === m.from;
+        if (onScreen) showTyping(m.from);
       } else if (m.type === 'msg' && m.room === current) {
+        stopTyping(m.from);
         roomLog.push(m);
         if (!dmWith) addMsg(m);
         if (m.from !== me) fx.burst(.5);
@@ -657,6 +670,7 @@
         roomUsers = m.users; renderUsers();
       } else if (m.type === 'dm') {
         const other = m.from === me ? m.to : m.from;
+        stopTyping(m.from);
         if (dmWith === other) addMsg(m);
         else { unread.add(other); renderUsers(); }
         if (m.from !== me) fx.burst(.5);
@@ -668,7 +682,33 @@
       }
     }
 
+    // ---- typing indicator ----
+    const typers = new Map(); // name -> timer that removes them after 3 s without a new signal
+    const drawTyping = () => $('typing').textContent = typers.size ? `${[...typers.keys()].join(', ')} typing…` : '';
+    function showTyping(name) {
+      clearTimeout(typers.get(name));
+      typers.set(name, setTimeout(() => stopTyping(name), 3000));
+      drawTyping();
+    }
+    function stopTyping(name) {
+      clearTimeout(typers.get(name));
+      typers.delete(name);
+      drawTyping();
+    }
+    function clearTyping() {
+      typers.forEach(timer => clearTimeout(timer));
+      typers.clear();
+      drawTyping();
+    }
+    let lastTypingSent = 0;
+    $('msgInput').addEventListener('input', () => {
+      if (Date.now() - lastTypingSent < 2000) return; // at most one signal every 2 s
+      lastTypingSent = Date.now();
+      send(dmWith ? { type: 'typing', to: dmWith } : { type: 'typing' });
+    });
+
     function showRoom() {
+      clearTyping();
       dmWith = null;
       $('roomName').textContent = `[#${current}]`;
       $('msgInput').placeholder = 'message';
@@ -678,6 +718,7 @@
       $('msgInput').focus();
     }
     function openDm(name) {
+      clearTyping();
       dmWith = name;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;
