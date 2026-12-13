@@ -322,6 +322,26 @@ class ChatTest(unittest.TestCase):
         oli.send(type="dm_open", **{"with": "nora"})
         self.assertIsNone(oli.until("dm_history")["pinned"])  # deleting the message removed the pin
 
+    def test_group_chat_is_only_for_its_members(self):
+        pam, quin, rob = self.peer("pam"), self.peer("quin"), self.peer("rob")
+        for p in (pam, quin, rob):
+            p.until("joined")
+        pam.send(type="group", name="trip", members=["nobody-x"])
+        self.assertEqual(pam.until("error")["text"], "No one is called nobody-x")
+        pam.send(type="group", name="trip", members=["quin"])
+        pam.until("joined", room="trip")
+        self.assertEqual(quin.until("invited"), {"type": "invited", "room": "trip", "by": "pam"})
+        while "trip" not in quin.until("rooms")["groups"]:  # quin's room list now shows the group
+            pass
+        rooms = rob.until("rooms")
+        self.assertNotIn("trip", rooms["rooms"])  # rob doesn't even see it
+        rob.send(type="join", room="trip")
+        self.assertEqual(rob.until("error")["text"], "#trip is a group: only people its owner added can go in")
+        quin.send(type="join", room="trip")
+        quin.until("joined", room="trip")
+        pam.send(type="room_password", password="abcd")
+        self.assertEqual(pam.until("error")["text"], "Groups have no password: add people by name")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

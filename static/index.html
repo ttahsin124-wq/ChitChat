@@ -817,6 +817,8 @@
           autocomplete="off">
         <span aria-hidden="true">🔒</span><input id="roomPass" type="password" maxlength="128" placeholder="password (optional)"
           aria-label="Room password, optional: makes the room private" autocomplete="new-password">
+        <span aria-hidden="true">👥</span><input id="groupPeople" maxlength="200" placeholder="or people: a group (ana, bob)"
+          aria-label="Optional: names separated by commas, to make a group chat only they can see" autocomplete="off">
         <button hidden></button><!-- lets Enter in either box create the room -->
       </form>
     </div>
@@ -938,6 +940,7 @@
     const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
     const join = (room, password) => room && room !== current && send({ type: 'join', room, password });
     let privateRooms = new Set(); // rooms that need a password (shown with 🔒)
+    let groupRooms = new Set(); // group chats I'm in (shown with 👥)
     let roomOwner = null, muted = new Set(); // the current room's owner, and who they muted
 
     // one form for three jobs: sign in, create account (adds the name field),
@@ -1007,7 +1010,7 @@
 
     function handle(m) {
       if (m.type === 'rooms') {
-        rooms = m.rooms; privateRooms = new Set(m.private); renderRooms(); drawStatus();
+        rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); renderRooms(); drawStatus();
       } else if (m.type === 'found') {
         showFound(m);
       } else if (m.type === 'invited') {
@@ -1145,7 +1148,8 @@
     }
     function drawStatus() { // private chat: is the other person online; room: who owns it, and am I muted
       $('ownerBar').hidden = !!dmWith || roomOwner !== me;
-      $('inviteForm').hidden = !privateRooms.has(current); // public rooms need no invitations
+      $('inviteForm').hidden = !privateRooms.has(current) && !groupRooms.has(current); // public rooms need no invitations
+      $('roomPassBtn').hidden = groupRooms.has(current); // groups have no password
       $('roomPassBtn').textContent = privateRooms.has(current) ? 'change password' : 'make private';
       if (!dmWith) {
         const lines = [];
@@ -1533,7 +1537,7 @@
         const dots = el('div', 'dots');
         for (let i = 0; i < Math.max(n, 1) && i < 12; i++) dots.append(el('i', n ? '' : 'empty'));
         const meta = el('div', 'meta');
-        const kind = privateRooms.has(name) ? 'private room 🔒' : 'room';
+        const kind = groupRooms.has(name) ? 'group 👥' : privateRooms.has(name) ? 'private room 🔒' : 'room';
         meta.append(el('span', '', `#${name}\n${kind}`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
         card.append(dots, meta);
         card.onclick = () => name === current ? showRoom() : join(name); // own room = leave the private chat
@@ -1553,8 +1557,11 @@
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();
-      join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'), $('roomPass').value);
-      $('roomInput').value = $('roomPass').value = '';
+      const name = $('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-');
+      const people = $('groupPeople').value.split(',').map(p => p.trim()).filter(Boolean);
+      if (people.length) send({ type: 'group', name, members: people }); // people listed: a group chat
+      else join(name, $('roomPass').value);
+      $('roomInput').value = $('roomPass').value = $('groupPeople').value = '';
     };
 
     // ---------------- pointer (shared by cursor, fluid and camera) ----------------

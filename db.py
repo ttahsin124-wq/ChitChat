@@ -29,6 +29,7 @@ class Database:
         self.add_column("rooms", "owner TEXT")     # who made it (NULL for the built-in rooms)
         self.add_column("rooms", "salt BLOB")      # private rooms have a password, stored as a hash
         self.add_column("rooms", "pw_hash BLOB")   # like account passwords (NULL = public room)
+        self.add_column("rooms", "is_group INTEGER NOT NULL DEFAULT 0")  # group chat: members only, hidden from others
         self.query("""CREATE TABLE IF NOT EXISTS members (
                           room TEXT NOT NULL,
                           user TEXT NOT NULL,
@@ -159,12 +160,13 @@ class Database:
         return [name for (name,) in rows]
 
     # ---- rooms and messages ----
-    def add_room(self, name, owner=None, password=None):
-        """Make a room. With a password it is private: only members, or people who know the password, get in."""
+    def add_room(self, name, owner=None, password=None, group=False):
+        """Make a room. With a password it is private: only members, or people who know the password, get in.
+        A group is private with no password at all: its owner adds members by name."""
         salt = os.urandom(16) if password else None
-        self.query("INSERT OR IGNORE INTO rooms (name, owner, salt, pw_hash) VALUES (?, ?, ?, ?)",
-                   (name, owner, salt, password and self.hash_password(password, salt)))
-        if password:
+        self.query("INSERT OR IGNORE INTO rooms (name, owner, salt, pw_hash, is_group) VALUES (?, ?, ?, ?, ?)",
+                   (name, owner, salt, password and self.hash_password(password, salt), int(group)))
+        if password or group:
             self.add_member(name, owner)
 
     def room_names(self):
@@ -172,8 +174,16 @@ class Database:
 
     def room_info(self, name):
         """(owner, is it private?) of a room."""
-        rows = self.query("SELECT owner, pw_hash IS NOT NULL FROM rooms WHERE name = ?", (name,))
+        rows = self.query("SELECT owner, pw_hash IS NOT NULL OR is_group FROM rooms WHERE name = ?", (name,))
         return (rows[0][0], bool(rows[0][1])) if rows else (None, False)
+
+    def groups(self):
+        """{group name: set of its members}."""
+        result = {}
+        for name, user in self.query("SELECT r.name, m.user FROM rooms r JOIN members m ON m.room = r.name "
+                                     "WHERE r.is_group = 1"):
+            result.setdefault(name, set()).add(user)
+        return result
 
     def set_room_password(self, name, password):
         """New password (a public room becomes private). Members keep their access."""

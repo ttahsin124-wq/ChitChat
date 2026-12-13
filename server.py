@@ -24,6 +24,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"room_password","password":..}  /  {"type":"room_delete"}  (room owner only)
                      {"type":"find","q":..,"with"?}  (search messages in my room, or my private chat with someone)
                      {"type":"pin","id":..}  (pin a message to the top of its chat; again to unpin)
+                     {"type":"group","name":..,"members":[names]}  (group chat: only its members see it)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -210,6 +211,9 @@ class ChatServer:
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
                 elif msg.get("type") == "pin":
                     self.pin(me, as_int(msg.get("id")))
+                elif msg.get("type") == "group":
+                    members = msg.get("members")
+                    self.make_group(me, str(msg.get("name", "")), members if isinstance(members, list) else [])
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -313,6 +317,9 @@ class ChatServer:
         owner, private = self.db.room_info(room)
         if not private or me.name == owner or self.db.is_member(room, me.name):
             return True
+        if room in self.db.groups():
+            me.send(type="error", text=f"#{room} is a group: only people its owner added can go in")
+            return False
         if password and self.db.check_room_password(room, password):
             self.db.add_member(room, me.name)
             return True
@@ -321,6 +328,35 @@ class ChatServer:
         me.send(type="locked", room=room,
                 text=f"Wrong password for #{room}" if password else f"#{room} is private: enter its password")
         return False
+
+    def make_group(self, me, name, members):
+        """A group chat: a room with no password that only the people added to it can see and enter."""
+        name = name.strip().lower()
+        if not ROOM_RE.fullmatch(name):
+            return me.send(type="error", text="Group names use 1-20 letters, digits, - or _")
+        people = []
+        for wanted in members[:20]:
+            found = self.db.find_name(str(wanted).strip())
+            if not found:
+                return me.send(type="error", text=f"No one is called {str(wanted)[:16]}")
+            if found != me.name and found not in people:
+                people.append(found)
+        if not people:
+            return me.send(type="error", text="Add at least one other person to the group")
+        with self.lock:
+            if name in self.rooms:
+                return me.send(type="error", text=f"There is already a room called #{name}")
+            if len(self.rooms) >= MAX_ROOMS:
+                return me.send(type="error", text="Room limit reached")
+            self.rooms.append(name)
+            self.db.add_room(name, me.name, group=True)
+        for person in people:
+            self.db.add_member(name, person)
+        with self.lock:
+            targets = [c for c in self.clients if c.name in people]
+        for c in targets:
+            c.send(type="invited", room=name, by=me.name)
+        self.join(me, name)  # also sends everyone their (filtered) room list
 
     def chat(self, me, text, reply_to=None, upload=None):
         text = text.strip()[:500]
@@ -491,11 +527,14 @@ class ChatServer:
             targets = [c for c in self.clients if c.name == user]
         for c in targets:
             c.send(type="invited", room=room, by=me.name)
+        self.broadcast_rooms()  # a group now shows in their room list
 
     def room_password(self, me, password):
         """Owner sets a new password: the old one stops working (a public room becomes private)."""
         if not self.owns(me, me.room):
             return me.send(type="error", text="Only the room's owner can do that")
+        if me.room in self.db.groups():
+            return me.send(type="error", text="Groups have no password: add people by name")
         if not 4 <= len(password) <= 128:
             return me.send(type="error", text="Room passwords must be 4-128 characters")
         self.db.set_room_password(me.room, password)
@@ -531,6 +570,7 @@ class ChatServer:
         for c in targets:
             self.join(c, "lobby")
             c.send(type="error", text=f"{me.name} removed you from #{room}")  # after the move, so it shows in the lobby
+        self.broadcast_rooms()  # a group disappears from their room list
 
     def mute(self, me, user, on):
         room, user = me.room, self.moderate(me, user)
@@ -637,9 +677,11 @@ class ChatServer:
                 if c.room:
                     counts[c.room] += 1
             everyone = list(self.clients)
-        private = self.db.private_rooms()
-        for c in everyone:
-            c.send(type="rooms", rooms=counts, private=private)
+        private, groups = self.db.private_rooms(), self.db.groups()
+        for c in everyone:  # each person sees only the groups they are in
+            mine = [g for g, members in groups.items() if c.name in members]
+            c.send(type="rooms", rooms={r: n for r, n in counts.items() if r not in groups or r in mine},
+                   private=private, groups=mine)
 
 
 if __name__ == "__main__":
