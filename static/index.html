@@ -141,6 +141,13 @@
       color: #000
     }
 
+    .head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 16px
+    }
+
     .typing {
       color: var(--muted);
       font-size: 11px;
@@ -571,7 +578,10 @@
         <button type="button" class="link" id="authSwitch">No account? Create one</button>
       </div>
       <div id="chatView" hidden>
-        <h2 class="blend" id="roomName">[#lobby]</h2>
+        <div class="head">
+          <h2 class="blend" id="roomName">[#lobby]</h2>
+          <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
+        </div>
         <ol id="messages" aria-live="polite"></ol>
         <p id="typing" class="typing" aria-live="polite"></p>
         <form id="sendForm" class="prompt">
@@ -681,6 +691,11 @@
         note(m.text, true);
       }
     }
+
+    $('logoutBtn').onclick = async () => {
+      await post('/logout?sid=' + sid, {}).catch(() => { }); // closes our TCP connection; the room sees "left"
+      location.reload(); // back to a clean sign-in screen
+    };
 
     // ---- typing indicator ----
     const typers = new Map(); // name -> timer that removes them after 3 s without a new signal
