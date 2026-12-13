@@ -25,11 +25,13 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"find","q":..,"with"?}  (search messages in my room, or my private chat with someone)
                      {"type":"pin","id":..}  (pin a message to the top of its chat; again to unpin)
                      {"type":"group","name":..,"members":[names]}  (group chat: only its members see it)
+                     {"type":"poll","question":..,"options":[2-6],"to"?}  /  {"type":"vote","id":..,"choice":index}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
+                     | poll (id, votes: a list of names per option)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -162,7 +164,7 @@ class ChatServer:
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines)) is not None:
-                if msg.get("type") in ("msg", "dm", "file_start") and not me.allow():
+                if msg.get("type") in ("msg", "dm", "file_start", "poll") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
                 if msg.get("type") == "join":
@@ -214,6 +216,12 @@ class ChatServer:
                 elif msg.get("type") == "group":
                     members = msg.get("members")
                     self.make_group(me, str(msg.get("name", "")), members if isinstance(members, list) else [])
+                elif msg.get("type") == "poll":
+                    options = msg.get("options")
+                    self.make_poll(me, str(msg.get("question", "")), options if isinstance(options, list) else [],
+                                   str(msg.get("to") or ""))
+                elif msg.get("type") == "vote":
+                    self.vote(me, as_int(msg.get("id")), as_int(msg.get("choice")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -358,7 +366,29 @@ class ChatServer:
             c.send(type="invited", room=name, by=me.name)
         self.join(me, name)  # also sends everyone their (filtered) room list
 
-    def chat(self, me, text, reply_to=None, upload=None):
+    def make_poll(self, me, question, options, to):
+        """A poll is a message whose text is the question, plus 2-6 options people vote on."""
+        options = [str(o).strip()[:80] for o in options[:6] if str(o).strip()]
+        if not question.strip() or not 2 <= len(options) <= 6:
+            return me.send(type="error", text="A poll needs a question and 2-6 options")
+        if to:
+            self.direct(me, to, question, poll=options)
+        else:
+            self.chat(me, question, poll=options)
+
+    def vote(self, me, msg_id, choice):
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or not self.can_see(me, found[0]):
+            return
+        poll = self.db.polls_for([msg_id]).get(msg_id)
+        if not poll or choice is None or not 0 <= choice < len(poll["options"]):
+            return
+        self.db.vote(msg_id, me.name, choice)
+        votes = self.db.polls_for([msg_id])[msg_id]["votes"]
+        for c in self.audience(found[0]):
+            c.send(type="poll", id=msg_id, votes=votes)
+
+    def chat(self, me, text, reply_to=None, upload=None, poll=None):
         text = text.strip()[:500]
         if not text or not me.room:  # no room for a moment while a deleted room's people move to the lobby
             return
@@ -367,14 +397,16 @@ class ChatServer:
         reply = self.quote(me.room, reply_to)
         file = self.store_file(upload)
         msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
-               "reactions": {}, "reply": reply, "file": file}
+               "reactions": {}, "reply": reply, "file": file, "poll": poll and {"options": poll, "votes": [[] for _ in poll]}}
         with self.lock:
             msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
+            if poll:
+                self.db.save_poll(msg["id"], poll)
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
 
-    def direct(self, me, to, text, reply_to=None, upload=None):
+    def direct(self, me, to, text, reply_to=None, upload=None, poll=None):
         """Private message: saved, then sent only to the two people in the conversation."""
         text, to = text.strip()[:500], self.db.find_name(to)
         if not to:
@@ -385,9 +417,12 @@ class ChatServer:
         reply = self.quote(key, reply_to)
         file = self.store_file(upload)
         msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
-               "seen": False, "reactions": {}, "reply": reply, "file": file}
+               "seen": False, "reactions": {}, "reply": reply, "file": file,
+               "poll": poll and {"options": poll, "votes": [[] for _ in poll]}}
         with self.lock:
             msg["id"] = self.db.save_message(key, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
+            if poll:
+                self.db.save_poll(msg["id"], poll)
             both = [c for c in self.clients if c.name in (me.name, to)]
         for c in both:
             c.send(**msg)
@@ -416,9 +451,10 @@ class ChatServer:
         """The saved messages of a room (or private chat) as dicts ready to send."""
         rows = self.db.recent_messages(key)
         reactions = self.db.reactions_for([row[0] for row in rows])
+        polls = self.db.polls_for([row[0] for row in rows])
         return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
                  "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to),
-                 "file": file_id and self.db.file_info(file_id)}
+                 "file": file_id and self.db.file_info(file_id), "poll": polls.get(i)}
                 for i, sender, text, ts, edited, seen, reply_to, file_id in rows]
 
     # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----

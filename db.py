@@ -5,6 +5,7 @@ at login we hash what the user typed the same way and compare.
 """
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -41,6 +42,14 @@ class Database:
         self.query("""CREATE TABLE IF NOT EXISTS pins (
                           room       TEXT PRIMARY KEY,
                           message_id INTEGER NOT NULL)""")  # one pinned message per room / private chat
+        self.query("""CREATE TABLE IF NOT EXISTS polls (
+                          message_id INTEGER PRIMARY KEY,
+                          options    TEXT NOT NULL)""")  # a poll is a message (its text is the question) + options as JSON
+        self.query("""CREATE TABLE IF NOT EXISTS votes (
+                          message_id INTEGER NOT NULL,
+                          user       TEXT NOT NULL,
+                          choice     INTEGER NOT NULL,
+                          PRIMARY KEY (message_id, user))""")  # one vote per person per poll
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
                           room   TEXT NOT NULL,
@@ -194,7 +203,8 @@ class Database:
         """Remove a room and everything said in it, all at once."""
         with self.lock, self.conn:
             in_room = "SELECT id FROM messages WHERE room = ?"
-            self.conn.execute(f"DELETE FROM reactions WHERE message_id IN ({in_room})", (name,))
+            for table in ("reactions", "polls", "votes"):
+                self.conn.execute(f"DELETE FROM {table} WHERE message_id IN ({in_room})", (name,))
             self.conn.execute("DELETE FROM files WHERE id IN (SELECT file_id FROM messages WHERE room = ?)", (name,))
             for sql in ("DELETE FROM messages WHERE room = ?", "DELETE FROM members WHERE room = ?",
                         "DELETE FROM pins WHERE room = ?",
@@ -264,6 +274,8 @@ class Database:
         with self.lock, self.conn:  # all deletes happen together, or none
             self.conn.execute("DELETE FROM reactions WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM pins WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM polls WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM votes WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM files WHERE id = (SELECT file_id FROM messages WHERE id = ?)", (msg_id,))
             self.conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
 
@@ -296,6 +308,32 @@ class Database:
             self.query("INSERT OR REPLACE INTO pins VALUES (?, ?)", (room, msg_id))
         else:
             self.query("DELETE FROM pins WHERE room = ?", (room,))
+
+    # ---- polls ----
+    def save_poll(self, msg_id, options):
+        self.query("INSERT INTO polls VALUES (?, ?)", (msg_id, json.dumps(options)))
+
+    def polls_for(self, msg_ids):
+        """{message id: {"options": [...], "votes": [[names for option 0], [names for option 1], ...]}}."""
+        if not msg_ids:
+            return {}
+        marks = ",".join("?" * len(msg_ids))
+        result = {i: {"options": json.loads(options), "votes": []}
+                  for i, options in self.query(f"SELECT message_id, options FROM polls WHERE message_id IN ({marks})",
+                                               list(msg_ids))}
+        for poll in result.values():
+            poll["votes"] = [[] for _ in poll["options"]]
+        for i, user, choice in self.query(f"SELECT message_id, user, choice FROM votes WHERE message_id IN ({marks}) "
+                                          "ORDER BY rowid", list(msg_ids)):
+            result[i]["votes"][choice].append(user)
+        return result
+
+    def vote(self, msg_id, user, choice):
+        """Vote for `choice`; voting for your current choice again takes the vote back."""
+        with self.lock, self.conn:
+            if not self.conn.execute("DELETE FROM votes WHERE message_id = ? AND user = ? AND choice = ?",
+                                     (msg_id, user, choice)).rowcount:
+                self.conn.execute("INSERT OR REPLACE INTO votes VALUES (?, ?, ?)", (msg_id, user, choice))
 
     # ---- emoji reactions ----
     def toggle_reaction(self, msg_id, user, emoji):

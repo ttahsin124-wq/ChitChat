@@ -342,6 +342,30 @@ class ChatTest(unittest.TestCase):
         pam.send(type="room_password", password="abcd")
         self.assertEqual(pam.until("error")["text"], "Groups have no password: add people by name")
 
+    def test_polls(self):
+        sue, tim = self.peer("sue"), self.peer("tim")
+        sue.until("joined")
+        tim.until("joined")
+        sue.send(type="poll", question="Lunch?", options=["pizza"])
+        self.assertEqual(sue.until("error")["text"], "A poll needs a question and 2-6 options")
+        sue.send(type="poll", question="Lunch?", options=["pizza", "rice", "  "])  # blank options are dropped
+        poll = tim.until("msg", text="Lunch?")
+        self.assertEqual(poll["poll"], {"options": ["pizza", "rice"], "votes": [[], []]})
+        tim.send(type="vote", id=poll["id"], choice=1)
+        self.assertEqual(sue.until("poll")["votes"], [[], ["tim"]])
+        sue.send(type="vote", id=poll["id"], choice=1)
+        self.assertEqual(tim.until("poll", votes=[[], ["tim", "sue"]])["id"], poll["id"])
+        tim.send(type="vote", id=poll["id"], choice=0)  # change my vote
+        sue.until("poll", votes=[["tim"], ["sue"]])
+        tim.send(type="vote", id=poll["id"], choice=0)  # same choice again: take it back
+        sue.until("poll", votes=[[], ["sue"]])
+        tim.send(type="vote", id=poll["id"], choice=7)  # no such option: ignored
+        tim.send(type="join", room="lobby-2")
+        tim.until("joined", room="lobby-2")
+        tim.send(type="join", room="lobby")  # votes are saved
+        history = tim.until("joined", room="lobby")["history"]
+        self.assertEqual(next(m for m in history if m["id"] == poll["id"])["poll"]["votes"], [[], ["sue"]])
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

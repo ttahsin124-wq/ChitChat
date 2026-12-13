@@ -302,13 +302,37 @@
       color: var(--accent)
     }
 
-    #fileBtn {
+    #fileBtn,
+    #pollBtn {
       font-size: 15px;
       transition: transform .15s
     }
 
-    #fileBtn:hover {
+    #fileBtn:hover,
+    #pollBtn:hover {
       transform: scale(1.2)
+    }
+
+    .poll {
+      display: grid;
+      gap: 4px;
+      margin-top: 6px
+    }
+
+    .poll button {
+      /* the bar behind each option grows with its share of the votes (--share, set in JS) */
+      background: linear-gradient(90deg, rgba(170, 136, 255, .28) var(--share), var(--chip) var(--share));
+      border: 1px solid var(--line);
+      padding: 5px 8px;
+      text-align: left;
+      text-transform: none;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px
+    }
+
+    .poll button.mine {
+      border-color: var(--accent)
     }
 
     .shot {
@@ -906,6 +930,7 @@
           <button type="button" id="emojiBtn" aria-label="Insert emoji" aria-expanded="false">🙂</button>
           <button type="button" id="fileBtn" aria-label="Send a file or picture (up to 2 MB)">📎</button>
           <input type="file" id="fileInput" hidden>
+          <button type="button" id="pollBtn" aria-label="Start a poll">📊</button>
         </form>
       </div>
     </section>
@@ -1082,6 +1107,11 @@
         muted = new Set(m.muted);
         document.querySelectorAll('[data-mute]').forEach(t => t.textContent = muted.has(t.dataset.mute) ? 'unmute' : 'mute');
         drawStatus();
+      } else if (m.type === 'poll') {
+        const entry = roomLog.find(e => e.id === m.id);
+        if (entry) entry.poll.votes = m.votes;
+        const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
+        if (li) { li.poll.votes = m.votes; drawPoll(li); }
       } else if (m.type === 'file_part') {
         gotFilePart(m);
       } else if (m.type === 'account') {
@@ -1253,6 +1283,28 @@
         a.click();
       };
       li.append(link);
+    }
+
+    // ---- polls: a question with 2-6 options; one vote each, click your vote again to take it back ----
+    $('pollBtn').onclick = () => {
+      const question = prompt('Poll question:')?.trim();
+      if (!question) return;
+      const options = (prompt('Options, separated by commas (2 to 6):') || '').split(',').map(o => o.trim()).filter(Boolean);
+      if (options.length < 2 || options.length > 6) return note('A poll needs 2 to 6 options', true);
+      send({ type: 'poll', question, options, to: dmWith });
+    };
+    function drawPoll(li) {
+      const { options, votes } = li.poll, total = votes.flat().length;
+      li.querySelector('.poll').replaceChildren(...options.map((option, i) => {
+        const names = votes[i], share = total ? Math.round(100 * names.length / total) : 0;
+        const button = el('button', names.includes(me) ? 'mine' : '');
+        button.type = 'button';
+        button.style.setProperty('--share', share + '%');
+        button.title = names.join(', ') || 'no votes yet';
+        button.append(el('span', '', option), el('span', '', `${names.length} · ${share}%`));
+        button.onclick = () => send({ type: 'vote', id: Number(li.dataset.id), choice: i });
+        return button;
+      }));
     }
 
     // ---- editing: the message goes back into the input; Enter saves, Esc cancels ----
@@ -1475,7 +1527,7 @@
         pinTool.dataset.pin = m.id; // lets the label follow pin changes
         tools.append(pinTool);
       }
-      if (m.from === me && !m.file) tools.append(tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)));
+      if (m.from === me && !m.file && !m.poll) tools.append(tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)));
       const iOwnRoom = m.type === 'msg' && roomOwner === me; // owners moderate their room
       if (m.from === me || iOwnRoom) {
         tools.append(tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
@@ -1494,7 +1546,12 @@
         li.append(quote);
       }
       if (m.file) showFile(li, m.file);
-      else li.append(el('span', 'text', m.text));
+      else li.append(el('span', 'text', (m.poll ? '📊 ' : '') + m.text));
+      if (m.poll) {
+        li.poll = { options: m.poll.options, votes: m.poll.votes.map(v => [...v]) };
+        li.append(el('div', 'poll'));
+        drawPoll(li);
+      }
       li.append(palette, el('div', 'reacts'));
       drawReactions(li, m.reactions);
       push(li);
