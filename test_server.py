@@ -38,6 +38,13 @@ class Peer:
             if msg["type"] == kind and all(msg.get(k) == v for k, v in match.items()):
                 return msg
 
+    def first_of(self, *kinds):
+        """Read lines until any of these types arrives; return it (to prove what came first)."""
+        while True:
+            msg = json.loads(self.lines.readline())
+            if msg["type"] in kinds:
+                return msg
+
 
 class ChatTest(unittest.TestCase):
     @classmethod
@@ -77,6 +84,19 @@ class ChatTest(unittest.TestCase):
         carl.send(type="msg", text="games only")
         got = carl.until("msg")
         self.assertEqual((got["room"], got["text"]), ("games", "games only"))  # lobby msg never reached carl
+
+    def test_direct_message_reaches_only_the_target(self):
+        fay, gus, hal = self.peer("fay"), self.peer("gus"), self.peer("hal")
+        for p in (fay, gus, hal):
+            p.until("joined")
+        fay.send(type="dm", to="GUS", text="psst")  # names match without caring about case
+        self.assertEqual(gus.until("dm")["text"], "psst")
+        fay.send(type="msg", text="public")  # hal must see this public message, never the dm
+        self.assertEqual(hal.first_of("msg", "dm")["text"], "public")
+        hal.send(type="dm_open", **{"with": "fay"})
+        self.assertEqual(hal.until("dm_history")["messages"], [])  # hal can't read fay+gus's chat
+        gus.send(type="dm_open", **{"with": "fay"})
+        self.assertEqual([m["text"] for m in gus.until("dm_history")["messages"]], ["psst"])
 
     def test_history_survives_restart(self):
         db_path = Path(self.tmp.name) / "restart.db"

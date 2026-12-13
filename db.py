@@ -59,6 +59,11 @@ class Database:
         name, salt, pw_hash = rows[0]
         return name if hmac.compare_digest(self.hash_password(password, salt), pw_hash) else None
 
+    def find_name(self, name):
+        """The exact spelling of a user's name (matching ignores case), or None if no such user."""
+        rows = self.query("SELECT name FROM users WHERE name = ?", (name,))
+        return rows[0][0] if rows else None
+
     # ---- rooms and messages ----
     def add_room(self, name):
         self.query("INSERT OR IGNORE INTO rooms VALUES (?)", (name,))

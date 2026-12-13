@@ -6,7 +6,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
   client -> server   {"type":"register","email":..,"password":..,"name":..}
                      or {"type":"login","email":..,"password":..}  (first line), then
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
-  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms
+                     {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
+  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -46,6 +47,11 @@ def read(lines):
     except ValueError:
         return {}
     return msg if isinstance(msg, dict) else {}
+
+
+def dm_key(a, b):
+    """Private conversations are stored like a room whose name no real room can have."""
+    return "dm:" + "|".join(sorted([a.lower(), b.lower()]))
 
 
 class Client:
@@ -112,6 +118,10 @@ class ChatServer:
                     self.join(me, str(msg.get("room", "")))
                 elif msg.get("type") == "msg":
                     self.chat(me, str(msg.get("text", "")))
+                elif msg.get("type") == "dm":
+                    self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")))
+                elif msg.get("type") == "dm_open":
+                    self.open_dm(me, str(msg.get("with", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -186,6 +196,29 @@ class ChatServer:
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
+
+    def direct(self, me, to, text):
+        """Private message: saved, then sent only to the two people in the conversation."""
+        text, to = text.strip()[:500], self.db.find_name(to)
+        if not to:
+            return me.send(type="error", text="No such user")
+        if not text or to == me.name:
+            return
+        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time()}
+        with self.lock:
+            self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
+            both = [c for c in self.clients if c.name in (me.name, to)]
+        for c in both:
+            c.send(**msg)
+
+    def open_dm(self, me, other):
+        """Send the saved conversation between me and `other`."""
+        other = self.db.find_name(other)
+        if not other:
+            return me.send(type="error", text="No such user")
+        history = [{"type": "dm", "from": sender, "to": other if sender == me.name else me.name, "text": text, "ts": ts}
+                   for sender, text, ts in self.db.recent_messages(dm_key(me.name, other))]
+        me.send(type="dm_history", **{"with": other, "messages": history})
 
     def room_event(self, room, text):
         with self.lock:

@@ -141,6 +141,21 @@
       color: #000
     }
 
+    button.chip {
+      transition: background .3s
+    }
+
+    button.chip:hover,
+    .chip.open {
+      background: #2e2e2e;
+      color: #fff
+    }
+
+    .chip.unread::after {
+      content: " •";
+      color: var(--accent)
+    }
+
     .list {
       top: 250px;
       left: 24px;
@@ -621,25 +636,56 @@
       addEventListener('pagehide', () => navigator.sendBeacon('/logout?sid=' + sid));
     };
 
+    // The message list shows either the current room or a private chat (dmWith = the other person).
+    let dmWith = null, roomLog = [], roomUsers = [];
+    const unread = new Set(); // people who sent private messages we haven't opened yet
+
     function handle(m) {
       if (m.type === 'rooms') {
         rooms = m.rooms; renderRooms();
       } else if (m.type === 'joined') {
         current = m.room;
-        $('roomName').textContent = `[#${m.room}]`;
-        $('messages').replaceChildren();
-        m.history.forEach(addMsg);
-        renderRooms(); fx.burst(1.4);
-        $('msgInput').focus();
+        roomLog = [...m.history];
+        showRoom(); fx.burst(1.4);
       } else if (m.type === 'msg' && m.room === current) {
-        addMsg(m);
+        roomLog.push(m);
+        if (!dmWith) addMsg(m);
         if (m.from !== me) fx.burst(.5);
       } else if (m.type === 'system' && m.room === current) {
-        note(m.text);
-        renderUsers(m.users);
+        roomLog.push({ note: m.text });
+        if (!dmWith) note(m.text);
+        roomUsers = m.users; renderUsers();
+      } else if (m.type === 'dm') {
+        const other = m.from === me ? m.to : m.from;
+        if (dmWith === other) addMsg(m);
+        else { unread.add(other); renderUsers(); }
+        if (m.from !== me) fx.burst(.5);
+      } else if (m.type === 'dm_history' && m.with === dmWith) {
+        $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
+        m.messages.forEach(addMsg);
       } else if (m.type === 'error') {
         note(m.text, true);
       }
+    }
+
+    function showRoom() {
+      dmWith = null;
+      $('roomName').textContent = `[#${current}]`;
+      $('msgInput').placeholder = 'message';
+      $('messages').replaceChildren();
+      roomLog.forEach(entry => entry.note ? note(entry.note) : addMsg(entry));
+      renderRooms(); renderUsers();
+      $('msgInput').focus();
+    }
+    function openDm(name) {
+      dmWith = name;
+      unread.delete(name);
+      $('roomName').textContent = `[@${name}]`;
+      $('msgInput').placeholder = `message ${name} privately`;
+      $('messages').replaceChildren();
+      send({ type: 'dm_open', with: name }); // the server replies with dm_history
+      renderRooms(); renderUsers();
+      $('msgInput').focus();
     }
 
     function push(li) {
@@ -656,14 +702,22 @@
     }
     const note = (text, err) => push(el('li', 'sys' + (err ? ' err' : ''), '— ' + text));
 
-    function renderUsers(users) {
-      $('counter').textContent = pad(users.length);
-      const others = users.filter(u => u !== me);
-      $('users').replaceChildren(el('span', 'chip me', me), ...others.map(u => el('span', 'chip', u)));
+    function renderUsers() {
+      $('counter').textContent = pad(roomUsers.length);
+      // me first, then people in this room, then anyone with unread private messages
+      const others = [...new Set([...roomUsers.filter(u => u !== me), ...unread])];
+      $('users').replaceChildren(el('span', 'chip me', me), ...others.map(u => {
+        const chip = el('button', 'chip' + (unread.has(u) ? ' unread' : '') + (u === dmWith ? ' open' : ''), u);
+        chip.type = 'button';
+        chip.dataset.cursor = 'dm';
+        chip.setAttribute('aria-label', `Private chat with ${u}${unread.has(u) ? ', new messages' : ''}`);
+        chip.onclick = () => openDm(u);
+        return chip;
+      }));
     }
     function renderRooms() {
       $('rooms').replaceChildren(...Object.entries(rooms).map(([name, n]) => {
-        const here = name === current;
+        const here = name === current && !dmWith;
         const card = el('button', 'card' + (here ? ' active' : ''));
         card.type = 'button';
         card.dataset.cursor = here ? 'here' : 'join';
@@ -673,7 +727,7 @@
         const meta = el('div', 'meta');
         meta.append(el('span', '', `#${name}\nroom`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
         card.append(dots, meta);
-        card.onclick = () => join(name);
+        card.onclick = () => name === current ? showRoom() : join(name); // own room = leave the private chat
         return card;
       }));
     }
@@ -682,7 +736,7 @@
       e.preventDefault();
       const text = $('msgInput').value.trim();
       $('msgInput').value = '';
-      if (text) send({ type: 'msg', text });
+      if (text) send(dmWith ? { type: 'dm', to: dmWith, text } : { type: 'msg', text });
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();
