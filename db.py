@@ -35,6 +35,7 @@ class Database:
                           edited INTEGER NOT NULL DEFAULT 0)""")
         self.add_column("messages", "edited INTEGER NOT NULL DEFAULT 0")
         self.add_column("messages", "seen INTEGER NOT NULL DEFAULT 0")  # private messages: 1 once the other person read it
+        self.add_column("messages", "reply_to INTEGER")  # id of the message this one answers (NULL = not a reply)
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
         self.query("""CREATE TABLE IF NOT EXISTS reactions (
                           message_id INTEGER NOT NULL,
@@ -138,16 +139,16 @@ class Database:
     def room_names(self):
         return [name for (name,) in self.query("SELECT name FROM rooms ORDER BY rowid")]
 
-    def save_message(self, room, sender, text, ts):
+    def save_message(self, room, sender, text, ts, reply_to=None):
         """Store a message and return its id (used later to edit or delete it)."""
         with self.lock, self.conn:
-            return self.conn.execute("INSERT INTO messages (room, sender, text, ts) VALUES (?, ?, ?, ?)",
-                                     (room, sender, text, ts)).lastrowid
+            return self.conn.execute("INSERT INTO messages (room, sender, text, ts, reply_to) VALUES (?, ?, ?, ?, ?)",
+                                     (room, sender, text, ts, reply_to)).lastrowid
 
     def recent_messages(self, room, limit=50):
-        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited, seen)."""
-        rows = self.query("SELECT id, sender, text, ts, edited, seen FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?",
-                          (room, limit))
+        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited, seen, reply_to)."""
+        rows = self.query("SELECT id, sender, text, ts, edited, seen, reply_to FROM messages "
+                          "WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
         return rows[::-1]
 
     def mark_read(self, room, reader):
@@ -157,8 +158,8 @@ class Database:
                                      (room, reader)).rowcount
 
     def get_message(self, msg_id):
-        """(room, sender) of a message, or None if it doesn't exist."""
-        rows = self.query("SELECT room, sender FROM messages WHERE id = ?", (msg_id,))
+        """(room, sender, text) of a message, or None if it doesn't exist."""
+        rows = self.query("SELECT room, sender, text FROM messages WHERE id = ?", (msg_id,))
         return rows[0] if rows else None
 
     def edit_message(self, msg_id, text):

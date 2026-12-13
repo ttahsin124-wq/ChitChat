@@ -197,6 +197,26 @@
       color: var(--accent)
     }
 
+    .quote {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      text-align: left;
+      text-transform: none;
+      color: var(--muted);
+      font-size: 11px;
+      border-left: 2px solid var(--accent);
+      padding-left: 6px;
+      margin: 3px 0
+    }
+
+    #replyText {
+      text-transform: none;
+      color: var(--text)
+    }
+
     .tick {
       color: var(--muted);
       margin-left: 6px;
@@ -736,6 +756,8 @@
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
             id="cancelEdit">cancel</button></p>
+        <p id="replyBar" class="typing" hidden>replying to <span id="replyText"></span> · esc or <button type="button"
+            class="link" id="cancelReply">cancel</button></p>
         <p id="typing" class="typing" aria-live="polite"></p>
         <div id="emojiPanel" hidden></div>
         <form id="sendForm" class="prompt">
@@ -969,6 +991,7 @@
     // ---- editing: the message goes back into the input; Enter saves, Esc cancels ----
     let editingId = null;
     function startEdit(id, text) {
+      stopReply();
       editingId = id;
       $('msgInput').value = text;
       $('editBar').hidden = false;
@@ -981,7 +1004,22 @@
       $('editBar').hidden = true;
     }
     $('cancelEdit').onclick = stopEdit;
-    $('msgInput').addEventListener('keydown', e => { if (e.key === 'Escape' && editingId) stopEdit(); });
+    $('msgInput').addEventListener('keydown', e => { if (e.key === 'Escape') { stopEdit(); stopReply(); } });
+
+    // ---- reply: the next message you send answers this one ----
+    let replyingTo = null;
+    function startReply(m) {
+      stopEdit();
+      replyingTo = m.id;
+      $('replyText').textContent = `${m.from}: ${m.text.slice(0, 60)}`;
+      $('replyBar').hidden = false;
+      $('msgInput').focus();
+    }
+    function stopReply() {
+      replyingTo = null;
+      $('replyBar').hidden = true;
+    }
+    $('cancelReply').onclick = stopReply;
 
     $('logoutBtn').onclick = async () => {
       await post('/logout?sid=' + sid, {}).catch(() => { }); // closes our TCP connection; the room sees "left"
@@ -1014,7 +1052,7 @@
     });
 
     function showRoom() {
-      clearTyping(); stopEdit();
+      clearTyping(); stopEdit(); stopReply();
       dmWith = null;
       drawStatus();
       $('roomName').textContent = `[#${current}]`;
@@ -1025,7 +1063,7 @@
       $('msgInput').focus();
     }
     function openDm(name) {
-      clearTyping(); stopEdit();
+      clearTyping(); stopEdit(); stopReply();
       dmWith = name;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;
@@ -1063,11 +1101,19 @@
       const palette = el('div', 'palette');
       palette.hidden = true;
       palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
-      tools.append(tool('react', () => palette.hidden = !palette.hidden));
+      tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text').textContent })),
+        tool('react', () => palette.hidden = !palette.hidden));
       if (m.from === me) {
         tools.append(
           tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)),
           tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
+      }
+      if (m.reply) { // the message this one answers; click to jump to it
+        const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);
+        quote.type = 'button';
+        quote.onclick = () => document.querySelector(`#messages li[data-id="${m.reply.id}"]`)
+          ?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+        li.append(quote);
       }
       li.append(tools, el('span', 'text', m.text), palette, el('div', 'reacts'));
       drawReactions(li, m.reactions);
@@ -1124,7 +1170,9 @@
       $('msgInput').value = '';
       if (!text) return;
       if (editingId) { send({ type: 'edit', id: editingId, text }); stopEdit(); return; }
-      send(dmWith ? { type: 'dm', to: dmWith, text } : { type: 'msg', text });
+      const reply_to = replyingTo;
+      stopReply();
+      send(dmWith ? { type: 'dm', to: dmWith, text, reply_to } : { type: 'msg', text, reply_to });
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();

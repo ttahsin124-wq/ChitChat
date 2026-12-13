@@ -8,6 +8,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      or {"type":"reset","email":..,"code":..,"password":..}  (forgot password; first line), then
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
+                     msg and dm may add "reply_to": id of the message they answer
                      {"type":"typing"}  or  {"type":"typing","to":..}
                      {"type":"edit","id":..,"text":..}  /  {"type":"delete","id":..}  (own messages only)
                      {"type":"search","q":..}  (find people by name)
@@ -132,9 +133,9 @@ class ChatServer:
                 if msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")))
                 elif msg.get("type") == "msg":
-                    self.chat(me, str(msg.get("text", "")))
+                    self.chat(me, str(msg.get("text", "")), as_int(msg.get("reply_to")))
                 elif msg.get("type") == "dm":
-                    self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")))
+                    self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")), as_int(msg.get("reply_to")))
                 elif msg.get("type") == "dm_open":
                     self.open_dm(me, str(msg.get("with", "")))
                 elif msg.get("type") == "typing":
@@ -218,29 +219,32 @@ class ChatServer:
         self.room_event(room, f"{me.name} joined")
         self.broadcast_rooms()
 
-    def chat(self, me, text):
+    def chat(self, me, text, reply_to=None):
         text = text.strip()[:500]
         if not text:
             return
+        reply = self.quote(me.room, reply_to)
         msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
-               "reactions": {}}
+               "reactions": {}, "reply": reply}
         with self.lock:
-            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"])
+            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"], reply and reply["id"])
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
 
-    def direct(self, me, to, text):
+    def direct(self, me, to, text, reply_to=None):
         """Private message: saved, then sent only to the two people in the conversation."""
         text, to = text.strip()[:500], self.db.find_name(to)
         if not to:
             return me.send(type="error", text="No such user")
         if not text or to == me.name:
             return
+        key = dm_key(me.name, to)
+        reply = self.quote(key, reply_to)
         msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
-               "seen": False, "reactions": {}}
+               "seen": False, "reactions": {}, "reply": reply}
         with self.lock:
-            msg["id"] = self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
+            msg["id"] = self.db.save_message(key, me.name, text, msg["ts"], reply and reply["id"])
             both = [c for c in self.clients if c.name in (me.name, to)]
         for c in both:
             c.send(**msg)
@@ -269,8 +273,16 @@ class ChatServer:
         rows = self.db.recent_messages(key)
         reactions = self.db.reactions_for([row[0] for row in rows])
         return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
-                 "reactions": reactions.get(i, {})}
-                for i, sender, text, ts, edited, seen in rows]
+                 "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to)}
+                for i, sender, text, ts, edited, seen, reply_to in rows]
+
+    def quote(self, key, msg_id):
+        """The bit of message `msg_id` that a reply shows above itself; None if that message isn't in
+        this conversation (or was deleted), so nobody can quote a private message somewhere else."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or found[0] != key:
+            return None
+        return {"id": msg_id, "from": found[1], "text": found[2][:80]}
 
     def audience(self, key):
         """Who sees a message: everyone in its room, or the two people of a private chat."""

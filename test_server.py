@@ -105,6 +105,20 @@ class ChatTest(unittest.TestCase):
         tom.send(type="dm_open", **{"with": "uma"})
         self.assertTrue(tom.until("dm_history")["messages"][-1]["seen"])  # remembered in the database
 
+    def test_reply_quotes_the_original(self):
+        vic, wes = self.peer("vic"), self.peer("wes")
+        vic.until("joined")
+        wes.until("joined")
+        vic.send(type="msg", text="pizza tonight?")
+        original = wes.until("msg", text="pizza tonight?")
+        wes.send(type="msg", text="yes!", reply_to=original["id"])
+        reply = vic.until("msg", text="yes!")["reply"]
+        self.assertEqual(reply, {"id": original["id"], "from": "vic", "text": "pizza tonight?"})
+        vic.send(type="dm", to="wes", text="secret")
+        secret = vic.until("dm", text="secret")
+        vic.send(type="msg", text="quoting a private message", reply_to=secret["id"])
+        self.assertIsNone(wes.until("msg", text="quoting a private message")["reply"])  # not in this room: no quote
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")
