@@ -1,14 +1,24 @@
-# ChitChat: multi-room TCP chat with a 3D UI
+# ChitChat: multi-room TCP chat
 
-A computer-networking project: chat rooms over **raw TCP sockets** (Python standard library only),
-with a Three.js interface where every room is a planet you can click to enter.
+A computer-networking project: a chat application over **TLS-encrypted TCP sockets**, using only
+Python's standard library on the server. The web page shows a GPU particle cloud that you can stir with the cursor.
 
 ```
-browser ──HTTP/SSE──▶ client.py (bridge) ──TCP──▶ server.py ◀──TCP── other clients
+browser ──HTTP/SSE──▶ client.py (bridge) ──TLS over TCP──▶ server.py ──▶ chitchat.db (SQLite)
 ```
 
 Browsers can't open raw TCP sockets, so `client.py` keeps one real TCP connection per browser tab
 and relays it to the page with Server-Sent Events.
+
+## Features
+
+- **Accounts:** sign up with email, display name and password, then sign in. Passwords are stored only as salted PBKDF2 hashes.
+- **Rooms:** `#lobby`, `#games`, `#study`, plus any room you create. Each room shows how many people are online.
+- **Saved history:** rooms and messages live in SQLite, so they survive a server restart. Joining a room shows its last 50 messages.
+- **Private messages:** click someone's name to chat with just them. A `•` marks names with unread private messages.
+- **Typing indicator:** shows "bob typing…" for the conversation on screen.
+- **Log out**, and signing in from a new tab signs the old tab out.
+- **TLS encryption** between the bridge and the server.
 
 ## Run
 
@@ -17,11 +27,23 @@ python server.py                 # terminal 1: chat server on 127.0.0.1:55555
 python client.py                 # terminal 2: then open http://127.0.0.1:8000
 ```
 
-Open two browser tabs with different names to chat with yourself.
+Create an account in one browser tab, and a second account in another tab, to chat with yourself.
 
 **Across a LAN:** run `python server.py 0.0.0.0` on one PC. Copy that PC's `cert.pem` (never `key.pem`)
 into each other PC's ChitChat folder, then run `python client.py <server-ip>` there and open
 http://127.0.0.1:8000. Allow port 55555 through the firewall.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `server.py` | The chat server: sign-in, rooms, messages, private messages, typing |
+| `db.py` | Everything stored on disk: users, rooms, messages (SQLite) |
+| `client.py` | The bridge between the browser and the server |
+| `static/index.html` | The web page: UI, particle cloud, custom cursor |
+| `test_server.py` | Tests for the server |
+
+`chitchat.db` is created on the first run. It holds accounts and messages, so `.gitignore` keeps it out of git.
 
 ## TLS encryption
 
@@ -40,10 +62,11 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 
 ## Protocol (one JSON object per line over TCP)
 
-| Direction | Message |
+| Direction | Messages |
 |---|---|
-| client → server | `{"type":"nick","name":"nisa"}` (first), `{"type":"join","room":"games"}`, `{"type":"msg","text":"hi"}` |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room) |
+| client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` |
+| client → server, after that | `join` (room), `msg` (text), `dm` (to, text), `dm_open` (with), `typing` (optional to) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing` |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
@@ -54,4 +77,4 @@ or one message arrives split in two.
 python -m unittest test_server.py
 ```
 
-The 3D scene loads Three.js from a CDN, so it needs internet. Without it, the chat still works with a plain background.
+The particle cloud loads Three.js from a CDN, so it needs internet. Without it, the chat still works on a black background.
