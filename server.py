@@ -27,12 +27,14 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"group","name":..,"members":[names]}  (group chat: only its members see it)
                      {"type":"poll","question":..,"options":[2-6],"to"?}  /  {"type":"vote","id":..,"choice":index}
                      {"type":"ping","t":..}  (heartbeat: the server echoes t back so the client can time the round trip)
+                     {"type":"stats"}  (server numbers: who's online, traffic, uptime)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
+                     | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -65,12 +67,14 @@ CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
-def read(lines):
-    """Next JSON object from a client stream; None means disconnect."""
+def read(lines, me=None):
+    """Next JSON object from a client stream; None means disconnect. Counts the bytes into `me`."""
     try:
         line = lines.readline(MAX_LINE + 1)
     except OSError:
         return None
+    if me:
+        me.bytes_in += len(line)
     if not line or len(line) > MAX_LINE:
         return None
     try:
@@ -96,6 +100,7 @@ class Client:
         self.replaced = False  # True when the same account signed in again somewhere else
         self.upload = None  # the file this client is sending us right now, piece by piece
         self.sent = deque()  # when this client's recent messages arrived, for the rate limit
+        self.bytes_in = self.bytes_out = 0  # traffic on this connection (JSON lines, before TLS adds its bytes)
         self._wlock = threading.Lock()  # stops two threads interleaving bytes of different messages
 
     def allow(self):
@@ -113,6 +118,7 @@ class Client:
         try:
             with self._wlock:
                 self.sock.sendall(data)
+                self.bytes_out += len(data)
         except OSError:
             pass  # client is gone; its own handler thread cleans up
 
@@ -127,6 +133,9 @@ class ChatServer:
         self.port = self.sock.getsockname()[1]
         self.lock = threading.Lock()
         self.clients = set()
+        self.started = time.time()
+        self.connections = 0  # every TLS connection since the server started
+        self.old_traffic = [0, 0]  # bytes in / out of connections that have closed
         for room in DEFAULT_ROOMS:
             self.db.add_room(room)
         self.rooms = self.db.room_names()  # every room ever created, kept across restarts
@@ -152,8 +161,10 @@ class ChatServer:
         sock.settimeout(None)
         me = Client(sock)
         lines = sock.makefile("rb")
+        with self.lock:
+            self.connections += 1
         try:
-            email, name, problem = self.authenticate(read(lines))
+            email, name, problem = self.authenticate(read(lines, me))
             if problem:
                 time.sleep(1)  # slows down anyone guessing passwords
                 me.send(type="error", text=problem)
@@ -164,12 +175,14 @@ class ChatServer:
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
             self.join(me, "lobby")
             self.announce(name)
-            while (msg := read(lines)) is not None:
+            while (msg := read(lines, me)) is not None:
                 if msg.get("type") in ("msg", "dm", "file_start", "poll") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
                 if msg.get("type") == "ping":
                     me.send(type="pong", t=msg.get("t"))
+                elif msg.get("type") == "stats":
+                    self.stats(me)
                 elif msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")), str(msg.get("password") or ""))
                 elif msg.get("type") == "msg":
@@ -228,6 +241,8 @@ class ChatServer:
         finally:
             with self.lock:
                 self.clients.discard(me)
+                self.old_traffic[0] += me.bytes_in
+                self.old_traffic[1] += me.bytes_out
             sock.close()
             if me.name and not me.replaced:  # really gone (not just moved to a newer session)
                 self.db.set_last_seen(me.name, time.time())
@@ -701,6 +716,16 @@ class ChatServer:
                 targets = [c for c in self.clients if c.room == me.room and c is not me]
         for c in targets:
             c.send(type="typing", room=None if to else me.room, **{"from": me.name})
+
+    def stats(self, me):
+        with self.lock:
+            online = sorted({c.name for c in self.clients})
+            bytes_in = self.old_traffic[0] + sum(c.bytes_in for c in self.clients)
+            bytes_out = self.old_traffic[1] + sum(c.bytes_out for c in self.clients)
+            connections, rooms = self.connections, len(self.rooms)
+        accounts, messages = self.db.counts()
+        me.send(type="stats", online=online, connections=connections, accounts=accounts, messages=messages,
+                rooms=rooms, bytes_in=bytes_in, bytes_out=bytes_out, uptime=round(time.time() - self.started))
 
     def room_event(self, room, text):
         with self.lock:

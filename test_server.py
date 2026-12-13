@@ -487,6 +487,25 @@ class ChatTest(unittest.TestCase):
         pip.send(type="ping", t=12345.5)
         self.assertEqual(pip.until("pong")["t"], 12345.5)
 
+    def test_stats_count_people_and_traffic(self):
+        sam = self.peer("sam")
+        sam.until("joined", room="lobby")
+        sam.send(type="msg", text="counting")
+        sam.until("msg", text="counting")
+        sam.send(type="stats")
+        stats = sam.until("stats")
+        self.assertIn("sam", stats["online"])
+        self.assertGreaterEqual(stats["messages"], 1)
+        self.assertGreaterEqual(stats["accounts"], 1)
+        self.assertGreater(stats["bytes_in"], 0)
+        self.assertGreater(stats["bytes_out"], stats["bytes_in"] // 100)
+        sam.sock.close()  # a closed connection's traffic still counts
+        before = stats["bytes_out"]
+        ted = self.peer("ted")
+        ted.until("joined", room="lobby")
+        ted.send(type="stats")
+        self.assertGreater(ted.until("stats")["bytes_out"], before)
+
     def test_plain_tcp_client_is_dropped(self):
         with socket.create_connection(("127.0.0.1", self.server.port), timeout=3) as plain:
             plain.sendall(b'{"type":"login","email":"a@b.cd","password":"x"}\n')

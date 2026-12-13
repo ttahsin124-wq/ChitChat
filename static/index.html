@@ -566,6 +566,7 @@
 
     #forgotBtn,
     #logoutBtn,
+    #statsBtn,
     #accountBtn {
       margin-left: 14px
     }
@@ -579,6 +580,22 @@
 
     #ping.bad {
       color: #ff8fa3
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 8px 18px;
+      margin-top: 1em
+    }
+
+    .stats dt {
+      color: var(--muted)
+    }
+
+    .stats dd {
+      text-transform: none;
+      overflow-wrap: anywhere
     }
 
     .actions {
@@ -940,12 +957,22 @@
         </form>
         <p id="accountMsg" role="status"></p>
       </div>
+      <div id="statsView" hidden>
+        <div class="head">
+          <h2 class="blend">[server stats]</h2>
+          <button type="button" class="link" id="statsBack">back to chat</button>
+        </div>
+        <p>Live numbers from the chat server, updated every 2 seconds. Traffic counts the JSON lines sent over TCP,
+          before TLS encrypts them.</p>
+        <dl id="statsList" class="stats"></dl>
+      </div>
       <div id="chatView" hidden>
         <div class="head">
           <h2 class="blend" id="roomName">[#lobby]</h2>
           <span>
             <span id="ping" role="status" title="Round trip to the chat server and back"></span>
             <button type="button" class="link" id="findBtn" aria-expanded="false">search</button>
+            <button type="button" class="link" id="statsBtn">stats</button>
             <button type="button" class="link" id="accountBtn">account</button>
             <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
           </span>
@@ -1140,6 +1167,8 @@
       if (m.type === 'pong') {
         lastPong = Date.now();
         drawPing(Math.round(performance.now() - m.t));
+      } else if (m.type === 'stats') {
+        drawStats(m);
       } else if (m.type === 'rooms') {
         rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); renderRooms(); drawStatus();
       } else if (m.type === 'found') {
@@ -1554,6 +1583,35 @@
         $('codeText').textContent = m.code;
         $('codeView').hidden = false;
       }
+    }
+
+    // ---- server stats page ----
+    let statsTimer = null;
+    function showStats(open) {
+      $('statsView').hidden = !open;
+      $('chatView').hidden = open;
+      clearInterval(statsTimer);
+      if (open) {
+        send({ type: 'stats' });
+        statsTimer = setInterval(() => send({ type: 'stats' }), 2000);
+      }
+    }
+    $('statsBtn').onclick = () => showStats(true);
+    $('statsBack').onclick = () => showStats(false);
+    const kb = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
+    function drawStats(m) {
+      const up = `${Math.floor(m.uptime / 3600)}h ${pad(Math.floor(m.uptime / 60) % 60)}m ${pad(m.uptime % 60)}s`;
+      $('statsList').replaceChildren(...[
+        ['online now', `${m.online.length}: ${m.online.join(', ')}`],
+        ['ping', $('ping').textContent.replace('● ', '')],
+        ['connections since start', m.connections],
+        ['bytes received', kb(m.bytes_in)],
+        ['bytes sent', kb(m.bytes_out)],
+        ['accounts', m.accounts],
+        ['rooms', m.rooms],
+        ['messages stored', m.messages],
+        ['server uptime', up],
+      ].flatMap(([k, v]) => [el('dt', '', k), el('dd', '', String(v))]));
     }
 
     $('logoutBtn').onclick = async () => {

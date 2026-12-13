@@ -149,6 +149,10 @@ class Database:
         """(name, email) of every account, for the reset tool."""
         return self.query("SELECT name, email FROM users ORDER BY name")
 
+    def counts(self):
+        """(accounts, stored messages), for the server stats page."""
+        return (self.query("SELECT count(*) FROM users")[0][0], self.query("SELECT count(*) FROM messages")[0][0])
+
     def set_last_seen(self, name, ts):
         self.query("UPDATE users SET last_seen = ? WHERE name = ?", (ts, name))
 
