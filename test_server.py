@@ -216,6 +216,18 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(eli.until("error")["text"], "dee removed you from #dees-room")
         eli.until("joined", room="lobby")
 
+    def test_rate_limit_stops_spam(self):
+        fin, gil = self.peer("fin"), self.peer("gil")
+        fin.until("joined")
+        gil.until("joined")
+        for n in range(6):
+            fin.send(type="msg", text=f"spam {n}")
+        self.assertEqual(fin.until("error")["text"], "Slow down: at most 5 messages every 5 seconds")
+        got = [gil.until("msg", **{"from": "fin"})["text"] for _ in range(5)]
+        self.assertEqual(got, [f"spam {n}" for n in range(5)])  # the 6th never went out
+        gil.send(type="msg", text="others can still talk")
+        gil.until("msg", text="others can still talk")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

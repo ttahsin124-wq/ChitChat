@@ -38,6 +38,7 @@ import ssl
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from db import Database
@@ -52,6 +53,7 @@ MAX_ROOMS = 24
 MAX_LINE = 65536  # bytes per line; a longer line disconnects the client
 MAX_FILE = 2 * 1024 * 1024  # biggest file people can share (2 MB)
 CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON line under MAX_LINE
+RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
 def read(lines):
@@ -84,7 +86,18 @@ class Client:
         self.sock, self.name, self.email, self.room = sock, None, None, None
         self.replaced = False  # True when the same account signed in again somewhere else
         self.upload = None  # the file this client is sending us right now, piece by piece
+        self.sent = deque()  # when this client's recent messages arrived, for the rate limit
         self._wlock = threading.Lock()  # stops two threads interleaving bytes of different messages
+
+    def allow(self):
+        """Rate limit (a sliding window): True if this message is allowed, False if it's too many too fast."""
+        now = time.monotonic()
+        while self.sent and now - self.sent[0] > RATE_WINDOW:
+            self.sent.popleft()  # forget messages older than the window
+        if len(self.sent) >= RATE_COUNT:
+            return False
+        self.sent.append(now)
+        return True
 
     def send(self, **msg):
         data = (json.dumps(msg) + "\n").encode()
@@ -143,6 +156,9 @@ class ChatServer:
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines)) is not None:
+                if msg.get("type") in ("msg", "dm", "file_start") and not me.allow():
+                    me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
+                    continue
                 if msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")), str(msg.get("password") or ""))
                 elif msg.get("type") == "msg":
