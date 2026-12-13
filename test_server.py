@@ -552,6 +552,19 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(cola.until("colors")["colors"], {"cola": "#5fd69a"})
         self.assertEqual(self.peer("colb").until("colors")["colors"].get("cola"), "#5fd69a")  # sent at sign-in
 
+    def test_block_private_messages(self):
+        blka, blkb = self.peer("blka"), self.peer("blkb")
+        self.assertEqual(blkb.until("blocked")["names"], [])
+        blka.until("joined")
+        blkb.send(type="block", user="BLKA", on=True)
+        self.assertEqual(blkb.until("blocked")["names"], ["blka"])
+        blka.send(type="dm", to="blkb", text="hi?")
+        self.assertEqual(blka.until("error")["text"], "blkb isn't accepting private messages from you")
+        blkb.send(type="block", user="blka", on=False)
+        blkb.until("blocked", names=[])
+        blka.send(type="dm", to="blkb", text="hi again")
+        blkb.until("dm", text="hi again")
+
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
         pip.until("joined", room="lobby")

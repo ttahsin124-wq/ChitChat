@@ -30,7 +30,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"stats"}  (server numbers: who's online, traffic, uptime)
                      {"type":"forward","id":..,"to":"#room" or a name}  (send a copy of a message elsewhere)
                      {"type":"leave"}  (leave the private room or group I'm in for good)
-                     {"type":"color","color":one of COLORS}
+                     {"type":"color","color":one of COLORS}  /  {"type":"block","user":..,"on":true|false}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -38,7 +38,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
-                     | unread (room: a new message in a room I'm not in) | colors ({name: color})
+                     | unread (room: a new message in a room I'm not in) | colors ({name: color}) | blocked (names)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -180,6 +180,7 @@ class ChatServer:
             # recovery_code is shown once: for a new account, an older one without a code, or after a reset
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
             me.send(type="colors", colors=self.db.colors())
+            me.send(type="blocked", names=self.db.blocked_by(name))
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
@@ -249,6 +250,8 @@ class ChatServer:
                     self.leave(me)
                 elif msg.get("type") == "color":
                     self.set_color(me, str(msg.get("color", "")))
+                elif msg.get("type") == "block":
+                    self.block(me, str(msg.get("user", "")), msg.get("on") is True)
                 elif msg.get("type") == "vote":
                     self.vote(me, as_int(msg.get("id")), as_int(msg.get("choice")))
         finally:
@@ -453,6 +456,8 @@ class ChatServer:
             return me.send(type="error", text="No such user")
         if not text or to == me.name:
             return
+        if self.db.is_blocked(to, me.name):
+            return me.send(type="error", text=f"{to} isn't accepting private messages from you")
         key = dm_key(me.name, to)
         reply = self.quote(key, reply_to)
         file = self.store_file(upload)
@@ -731,6 +736,8 @@ class ChatServer:
 
     def typing(self, me, to):
         """Tell others that `me` is typing: everyone in my room, or one person in a private chat."""
+        if to and self.db.is_blocked(to, me.name):
+            return
         with self.lock:
             if to:
                 targets = [c for c in self.clients if c.name == to]
@@ -779,6 +786,14 @@ class ChatServer:
             everyone = list(self.clients)
         for c in everyone:
             c.send(type="colors", colors={me.name: color})
+
+    def block(self, me, user, on):
+        """Stop (or allow again) private messages from `user` to me."""
+        user = self.db.find_name(user)
+        if not user or user == me.name:
+            return me.send(type="error", text="No such user")
+        self.db.set_blocked(me.name, user, on)
+        me.send(type="blocked", names=self.db.blocked_by(me.name))
 
     def stats(self, me):
         with self.lock:

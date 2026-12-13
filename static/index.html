@@ -1077,8 +1077,9 @@
             <button type="button" class="link" id="roomDeleteBtn">delete room</button>
           </p>
         </div>
-        <p class="typing owner-links" id="chatLinks" hidden><!-- for everyone else: leave a group -->
+        <p class="typing owner-links" id="chatLinks" hidden><!-- for everyone else: leave a group, block in a private chat -->
           <button type="button" class="link" id="leaveBtn">leave group</button>
+          <button type="button" class="link" id="blockBtn">block</button>
         </p>
         <button type="button" id="pinBar" class="quote" hidden></button>
         <ol id="messages" aria-live="polite"></ol>
@@ -1134,6 +1135,7 @@
     let groupRooms = new Set(); // group chats I'm in (shown with 👥)
     let roomOwner = null, muted = new Set(); // the current room's owner, and who they muted
     let roomUnread = {}; // room -> messages there I haven't seen yet
+    let blocked = new Set(); // people whose private messages I've blocked
     const colors = {}; // name -> avatar color they picked
 
     // one form for three jobs: sign in, create account (adds the name field),
@@ -1270,6 +1272,9 @@
         Object.assign(colors, m.colors);
         document.querySelectorAll('.avatar').forEach(a => a.style.background = colorOf(a.dataset.user));
         drawColorPick();
+      } else if (m.type === 'blocked') {
+        blocked = new Set(m.names);
+        drawStatus();
       } else if (m.type === 'found') {
         showFound(m);
       } else if (m.type === 'invited') {
@@ -1421,7 +1426,9 @@
       const canLeave = !dmWith && roomOwner !== me && (privateRooms.has(current) || groupRooms.has(current));
       $('leaveBtn').hidden = !canLeave;
       $('leaveBtn').textContent = groupRooms.has(current) ? 'leave group' : 'leave room';
-      $('chatLinks').hidden = !canLeave;
+      $('blockBtn').hidden = !dmWith;
+      if (dmWith) $('blockBtn').textContent = blocked.has(dmWith) ? `unblock ${dmWith}` : `block ${dmWith}`;
+      $('chatLinks').hidden = !canLeave && !dmWith;
       $('inviteForm').hidden = !privateRooms.has(current) && !groupRooms.has(current); // public rooms need no invitations
       $('roomPassBtn').hidden = groupRooms.has(current); // groups have no password
       $('roomPassBtn').textContent = privateRooms.has(current) ? 'change password' : 'make private';
@@ -1711,6 +1718,10 @@
     };
     $('leaveBtn').onclick = () => {
       if (confirm(`Leave #${current}? You'll need ${groupRooms.has(current) ? 'the owner to add you' : 'the password'} to come back.`)) send({ type: 'leave' });
+    };
+    $('blockBtn').onclick = () => {
+      const on = !blocked.has(dmWith);
+      if (!on || confirm(`Block ${dmWith}? They won't be able to send you private messages.`)) send({ type: 'block', user: dmWith, on });
     };
     $('roomDeleteBtn').onclick = () => {
       if (confirm(`Delete #${current} and all its messages for everyone? This can't be undone.`)) send({ type: 'room_delete' });

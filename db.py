@@ -27,6 +27,10 @@ class Database:
         self.add_column("users", "recovery BLOB")
         self.add_column("users", "last_seen REAL")  # when they last went offline
         self.add_column("users", "color TEXT")  # avatar color they picked (NULL = one picked from their name)
+        self.query("""CREATE TABLE IF NOT EXISTS blocks (
+                          user    TEXT NOT NULL,
+                          blocked TEXT NOT NULL,
+                          PRIMARY KEY (user, blocked))""")  # `user` gets no private messages from `blocked`
         self.query("""CREATE TABLE IF NOT EXISTS room_reads (
                           user    TEXT NOT NULL,
                           room    TEXT NOT NULL,
@@ -165,6 +169,20 @@ class Database:
     def colors(self):
         """{name: color} of everyone who picked an avatar color."""
         return dict(self.query("SELECT name, color FROM users WHERE color IS NOT NULL"))
+
+    def set_blocked(self, user, other, on):
+        if on:
+            self.query("INSERT OR IGNORE INTO blocks (user, blocked) VALUES (?, ?)", (user, other))
+        else:
+            self.query("DELETE FROM blocks WHERE user = ? AND blocked = ?", (user, other))
+
+    def blocked_by(self, user):
+        """Names `user` has blocked."""
+        return [name for (name,) in self.query("SELECT blocked FROM blocks WHERE user = ? ORDER BY blocked", (user,))]
+
+    def is_blocked(self, user, other):
+        """Has `user` blocked `other`?"""
+        return bool(self.query("SELECT 1 FROM blocks WHERE user = ? AND blocked = ?", (user, other)))
 
     def set_last_seen(self, name, ts):
         self.query("UPDATE users SET last_seen = ? WHERE name = ?", (ts, name))
