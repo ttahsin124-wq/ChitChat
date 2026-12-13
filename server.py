@@ -20,10 +20,12 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"file_chunk","data":<base64 piece>} ... then {"type":"file_end"}  (share a file)
                      {"type":"file_get","id":..}  (download one; it comes back as file_part pieces)
                      {"type":"kick","user":..}  /  {"type":"mute","user":..,"on":true|false}  (room owner only)
+                     {"type":"invite","user":..}  (room owner adds someone to a private room)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
+                     | invited (room, by)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -195,6 +197,8 @@ class ChatServer:
                     self.kick(me, str(msg.get("user", "")))
                 elif msg.get("type") == "mute":
                     self.mute(me, str(msg.get("user", "")), msg.get("on") is True)
+                elif msg.get("type") == "invite":
+                    self.invite(me, str(msg.get("user", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -457,8 +461,24 @@ class ChatServer:
         if not self.owns(me, me.room):
             me.send(type="error", text="Only the room's owner can do that")
             return None
-        user = self.db.find_name(user)
-        return user if user and user != me.name else None
+        found = self.db.find_name(user)
+        if not found:
+            me.send(type="error", text=f"No one is called {user[:16]}")
+        return found if found != me.name else None
+
+    def invite(self, me, user):
+        """The owner adds someone to their private room by name: no password needed."""
+        room, user = me.room, self.moderate(me, user)
+        if not user:
+            return
+        if not self.db.room_info(room)[1]:
+            return me.send(type="error", text=f"#{room} is public: anyone can already join")
+        self.db.add_member(room, user)
+        self.room_event(room, f"{me.name} added {user}")
+        with self.lock:
+            targets = [c for c in self.clients if c.name == user]
+        for c in targets:
+            c.send(type="invited", room=room, by=me.name)
 
     def kick(self, me, user):
         """Send `user` back to the lobby. In a private room they also need the password again."""

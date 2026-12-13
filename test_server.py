@@ -228,6 +228,25 @@ class ChatTest(unittest.TestCase):
         gil.send(type="msg", text="others can still talk")
         gil.until("msg", text="others can still talk")
 
+    def test_owner_invites_by_name(self):
+        hana, ivy = self.peer("hana"), self.peer("ivy")
+        hana.until("joined")
+        ivy.until("joined")
+        ivy.send(type="invite", user="hana")  # ivy owns nothing here
+        self.assertEqual(ivy.until("error")["text"], "Only the room's owner can do that")
+        hana.send(type="join", room="hanas-den", password="den-pass")
+        hana.until("joined", room="hanas-den")
+        hana.send(type="invite", user="nobody-here")
+        self.assertEqual(hana.until("error")["text"], "No one is called nobody-here")
+        hana.send(type="invite", user="IVY")  # any capitals
+        self.assertEqual(ivy.until("invited"), {"type": "invited", "room": "hanas-den", "by": "hana"})
+        ivy.send(type="join", room="hanas-den")  # no password needed now
+        ivy.until("joined", room="hanas-den")
+        ivy.send(type="join", room="pub-room")
+        ivy.until("joined", room="pub-room")
+        ivy.send(type="invite", user="hana")
+        self.assertEqual(ivy.until("error")["text"], "#pub-room is public: anyone can already join")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

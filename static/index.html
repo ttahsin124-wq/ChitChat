@@ -843,6 +843,11 @@
           </span>
         </div>
         <p id="status" class="typing" hidden></p>
+        <div id="ownerBar" hidden><!-- tools for the owner of the room on screen -->
+          <form id="inviteForm" class="prompt"><span>+</span><input id="inviteInput" maxlength="16"
+              placeholder="add someone by name" aria-label="Add someone to this private room by name" autocomplete="off">
+          </form>
+        </div>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
             id="cancelEdit">cancel</button></p>
@@ -960,7 +965,9 @@
 
     function handle(m) {
       if (m.type === 'rooms') {
-        rooms = m.rooms; privateRooms = new Set(m.private); renderRooms();
+        rooms = m.rooms; privateRooms = new Set(m.private); renderRooms(); drawStatus();
+      } else if (m.type === 'invited') {
+        note(`${m.by} added you to #${m.room}: click it in the room list to go in`);
       } else if (m.type === 'locked') { // a private room: ask for its password and try again
         const password = prompt(`${m.text}\n\nPassword:`);
         if (password) join(m.room, password);
@@ -1088,6 +1095,8 @@
       return new Date(ts * 1000).toLocaleDateString();
     }
     function drawStatus() { // private chat: is the other person online; room: who owns it, and am I muted
+      $('ownerBar').hidden = !!dmWith || roomOwner !== me;
+      $('inviteForm').hidden = !privateRooms.has(current); // public rooms need no invitations
       if (!dmWith) {
         const lines = [];
         if (roomOwner === me) lines.push('your room: you can delete messages, kick and mute people');
@@ -1224,6 +1233,14 @@
       $('replyBar').hidden = true;
     }
     $('cancelReply').onclick = stopReply;
+
+    // ---- room owner tools ----
+    $('inviteForm').onsubmit = e => {
+      e.preventDefault();
+      const user = $('inviteInput').value.trim();
+      $('inviteInput').value = '';
+      if (user) send({ type: 'invite', user });
+    };
 
     // ---- account page: change password, or replace a lost recovery code ----
     function showAccount(open) {
