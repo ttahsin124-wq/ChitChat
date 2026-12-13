@@ -42,6 +42,15 @@ and relays it to the page with Server-Sent Events.
 - **Auto-reconnect:** if the connection drops (server restart, Wi-Fi blip, or three pings with no answer) the tab signs in again by itself, waiting 1, 2, 4 … up to 10 seconds between tries, then goes back to the room or private chat you had open and reloads its messages, so nothing sent meanwhile is missed.
 - **Server stats:** "stats" in the header shows who is online, connections since start, bytes received and sent, accounts, rooms, stored messages and uptime, refreshed every 2 seconds.
 - **Phones and laptops on the same Wi-Fi:** `python client.py --lan` (see below).
+- **Voice messages:** 🎤 starts recording, click ⏹ to stop and send (at most 60 seconds). They travel like any file and play inside the chat.
+- **Paste pictures:** Ctrl+V a screenshot into the message box to send it. Click any picture to see it big (Esc closes).
+- **Clickable links:** web addresses in messages open in a new tab.
+- **Forward:** "forward" on a message sends a copy to a person (their name) or a room you may post in (`#room`). Files are copied too.
+- **Unread counts:** a room card shows how many messages came in since you were last there.
+- **Leave a group:** "leave group" (or "leave room" for a private room) under the room name. Owners can "remove someone" by name.
+- **Avatar colors:** each message has a colored circle with the sender's first letter. Pick your color on the account page.
+- **Block:** in a private chat, "block name" stops their private messages to you (and their typing signal). "unblock" undoes it.
+- **Light theme:** switch on the account page; the browser remembers it.
 
 ## Run
 
@@ -95,8 +104,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
-| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice), `ping` (t), `stats` |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes), `pong` (t), `stats` (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime) |
+| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice), `ping` (t), `stats`, `forward` (id, to: name or #room), `leave`, `color` (color), `block` (user, on) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes), `pong` (t), `stats` (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime), `unread` (room), `colors` ({name: color}), `blocked` (names); `rooms` also carries unread counts |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
