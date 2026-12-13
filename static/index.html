@@ -177,6 +177,12 @@
       gap: 14px
     }
 
+    .text a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px
+    }
+
     #voiceBtn.rec {
       animation: blink 1s infinite
     }
@@ -1271,7 +1277,7 @@
           const entry = roomLog.find(e => e.id === m.id);
           if (entry) Object.assign(entry, { text: m.text, edited: true });
           const text = li?.querySelector('.text'); // file messages have no text line
-          if (text) { text.textContent = m.text; li.querySelector('.edited').textContent = 'edited'; }
+          if (text) { fillText(text, m.text); li.querySelector('.edited').textContent = 'edited'; }
         } else {
           roomLog = roomLog.filter(e => e.id !== m.id);
           if (li) li.remove();
@@ -1812,7 +1818,7 @@
         li.append(quote);
       }
       if (m.file) showFile(li, m.file);
-      else li.append(el('span', 'text', (m.poll ? '📊 ' : '') + m.text));
+      else li.append(fillText(el('span', 'text'), (m.poll ? '📊 ' : '') + m.text));
       if (m.poll) {
         li.poll = { options: m.poll.options, votes: m.poll.votes.map(v => [...v]) };
         li.append(el('div', 'poll'));
@@ -1824,6 +1830,19 @@
     }
 
     const react = (id, emoji) => send({ type: 'react', id, emoji });
+
+    // ---- links in messages: web addresses become clickable; everything else stays plain text ----
+    function fillText(span, text) {
+      span.replaceChildren(...text.split(/(https?:\/\/[^\s<>"']+)/).map((part, i) => {
+        if (i % 2 === 0) return part; // the text between links
+        const a = el('a', '', part);
+        a.href = part;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer'; // the new tab can't reach back into this page
+        return a;
+      }));
+      return span;
+    }
     function drawReactions(li, reactions = {}) {
       // one pill per emoji: "🔥 2"; pills I gave are highlighted; clicking a pill toggles mine
       li.querySelector('.reacts').replaceChildren(...Object.entries(reactions).map(([emoji, names]) => {
