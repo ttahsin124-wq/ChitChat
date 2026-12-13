@@ -13,6 +13,7 @@
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
 } }
 </script>
+  <script>if (localStorage.theme === 'light') document.documentElement.classList.add('light');</script>
   <style>
     :root {
       --accent: #aa88ff;
@@ -898,6 +899,73 @@
       opacity: 1
     }
 
+    /* light theme: the same layout with dark text on a pale background */
+    html.light {
+      --accent: #6a4bd8;
+      --text: #1d1d1f;
+      --muted: #66666e;
+      --chip: #e4e4ea;
+      --line: #d2d2d8
+    }
+
+    html.light body {
+      background: #f4f4f7
+    }
+
+    html.light #bg {
+      filter: invert(1) hue-rotate(180deg) /* white particles on black become dark ones on white; purple stays purple */
+    }
+
+    html.light .blend {
+      mix-blend-mode: normal /* "plus-lighter" only shows up on a dark background */
+    }
+
+    html.light .brand .name,
+    html.light .counter,
+    html.light .meta span:first-child,
+    html.light .who,
+    html.light .cursor .label {
+      color: var(--text)
+    }
+
+    html.light .counter {
+      background: #fff
+    }
+
+    html.light .brand circle {
+      stroke: var(--text)
+    }
+
+    html.light .brand polygon {
+      fill: var(--text)
+    }
+
+    html.light .chip.me,
+    html.light .action {
+      background: #1d1d1f;
+      color: #fff
+    }
+
+    html.light .chip.open {
+      background: #d0d0d8
+    }
+
+    html.light .prompt.newroom {
+      background: rgba(255, 255, 255, .85)
+    }
+
+    html.light .about {
+      background: rgba(255, 255, 255, .72)
+    }
+
+    html.light #messages li[data-id] {
+      background: rgba(0, 0, 0, .06)
+    }
+
+    html.light #messages li.mine[data-id] {
+      background: rgba(106, 75, 216, .16)
+    }
+
     @media (max-width:1100px) {
       .about {
         right: 24px;
@@ -1040,6 +1108,7 @@
         <p id="accountMsg" role="status"></p>
         <p>Your color (the circle beside your messages):</p>
         <div id="colorPick" role="group" aria-label="Your avatar color"></div>
+        <button type="button" class="action" id="themeBtn">light theme -&gt;</button>
       </div>
       <div id="statsView" hidden>
         <div class="head">
@@ -1949,6 +2018,12 @@
         return b;
       }));
     }
+    const drawTheme = () => $('themeBtn').textContent = document.documentElement.classList.contains('light') ? 'dark theme ->' : 'light theme ->';
+    $('themeBtn').onclick = () => {
+      localStorage.theme = document.documentElement.classList.toggle('light') ? 'light' : 'dark';
+      drawTheme();
+    };
+    drawTheme();
     function drawReactions(li, reactions = {}) {
       // one pill per emoji: "🔥 2"; pills I gave are highlighted; clicking a pill toggles mine
       li.querySelector('.reacts').replaceChildren(...Object.entries(reactions).map(([emoji, names]) => {
