@@ -172,6 +172,21 @@ class Database:
         rows = self.query("SELECT owner, pw_hash IS NOT NULL FROM rooms WHERE name = ?", (name,))
         return (rows[0][0], bool(rows[0][1])) if rows else (None, False)
 
+    def set_room_password(self, name, password):
+        """New password (a public room becomes private). Members keep their access."""
+        salt = os.urandom(16)
+        self.query("UPDATE rooms SET salt = ?, pw_hash = ? WHERE name = ?", (salt, self.hash_password(password, salt), name))
+
+    def delete_room(self, name):
+        """Remove a room and everything said in it, all at once."""
+        with self.lock, self.conn:
+            in_room = "SELECT id FROM messages WHERE room = ?"
+            self.conn.execute(f"DELETE FROM reactions WHERE message_id IN ({in_room})", (name,))
+            self.conn.execute("DELETE FROM files WHERE id IN (SELECT file_id FROM messages WHERE room = ?)", (name,))
+            for sql in ("DELETE FROM messages WHERE room = ?", "DELETE FROM members WHERE room = ?",
+                        "DELETE FROM mutes WHERE room = ?", "DELETE FROM rooms WHERE name = ?"):
+                self.conn.execute(sql, (name,))
+
     def private_rooms(self):
         return [name for (name,) in self.query("SELECT name FROM rooms WHERE pw_hash IS NOT NULL")]
 

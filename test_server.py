@@ -247,6 +247,32 @@ class ChatTest(unittest.TestCase):
         ivy.send(type="invite", user="hana")
         self.assertEqual(ivy.until("error")["text"], "#pub-room is public: anyone can already join")
 
+    def test_owner_changes_password_and_deletes_room(self):
+        jay, kat = self.peer("jay"), self.peer("kat")
+        jay.until("joined")
+        kat.until("joined")
+        jay.send(type="join", room="jays-room", password="old-pass")
+        jay.until("joined", room="jays-room")
+        kat.send(type="room_delete")  # kat doesn't own the lobby
+        self.assertEqual(kat.until("error")["text"], "Only the room's owner can do that")
+
+        jay.send(type="room_password", password="new-pass")
+        jay.until("system", text="jay set a new room password")
+        kat.send(type="join", room="jays-room", password="old-pass")
+        self.assertEqual(kat.until("locked")["text"], "Wrong password for #jays-room")
+        kat.send(type="join", room="jays-room", password="new-pass")
+        kat.until("joined", room="jays-room")
+
+        kat.send(type="msg", text="soon gone")
+        kat.until("msg", text="soon gone")
+        jay.send(type="room_delete")
+        kat.until("joined", room="lobby")
+        self.assertEqual(kat.until("error")["text"], "jay deleted #jays-room")
+        while "jays-room" in kat.until("rooms")["rooms"]:  # skip room lists sent before the delete
+            pass
+        jay.send(type="join", room="jays-room")  # the name is free again, with no old messages
+        self.assertEqual(jay.until("joined", room="jays-room")["history"], [])
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

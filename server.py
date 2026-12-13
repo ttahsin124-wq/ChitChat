@@ -21,6 +21,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"file_get","id":..}  (download one; it comes back as file_part pieces)
                      {"type":"kick","user":..}  /  {"type":"mute","user":..,"on":true|false}  (room owner only)
                      {"type":"invite","user":..}  (room owner adds someone to a private room)
+                     {"type":"room_password","password":..}  /  {"type":"room_delete"}  (room owner only)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -199,6 +200,10 @@ class ChatServer:
                     self.mute(me, str(msg.get("user", "")), msg.get("on") is True)
                 elif msg.get("type") == "invite":
                     self.invite(me, str(msg.get("user", "")))
+                elif msg.get("type") == "room_password":
+                    self.room_password(me, str(msg.get("password", "")))
+                elif msg.get("type") == "room_delete":
+                    self.delete_room(me)
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -313,7 +318,7 @@ class ChatServer:
 
     def chat(self, me, text, reply_to=None, upload=None):
         text = text.strip()[:500]
-        if not text:
+        if not text or not me.room:  # no room for a moment while a deleted room's people move to the lobby
             return
         if me.name in self.db.muted_in(me.room):
             return me.send(type="error", text=f"The owner of #{me.room} has muted you here")
@@ -479,6 +484,32 @@ class ChatServer:
             targets = [c for c in self.clients if c.name == user]
         for c in targets:
             c.send(type="invited", room=room, by=me.name)
+
+    def room_password(self, me, password):
+        """Owner sets a new password: the old one stops working (a public room becomes private)."""
+        if not self.owns(me, me.room):
+            return me.send(type="error", text="Only the room's owner can do that")
+        if not 4 <= len(password) <= 128:
+            return me.send(type="error", text="Room passwords must be 4-128 characters")
+        self.db.set_room_password(me.room, password)
+        self.room_event(me.room, f"{me.name} set a new room password")
+        self.broadcast_rooms()  # the 🔒 may be new
+
+    def delete_room(self, me):
+        """Owner deletes the room and all its messages; everyone inside goes to the lobby."""
+        room = me.room
+        if not self.owns(me, room):
+            return me.send(type="error", text="Only the room's owner can do that")
+        with self.lock:
+            self.rooms.remove(room)
+            inside = [c for c in self.clients if c.room == room]
+            for c in inside:
+                c.room = None  # so moving them doesn't announce "left" in a room that's gone
+        self.db.delete_room(room)
+        for c in inside:
+            self.join(c, "lobby")
+            c.send(type="error", text=f"{me.name} deleted #{room}")
+        self.broadcast_rooms()
 
     def kick(self, me, user):
         """Send `user` back to the lobby. In a private room they also need the password again."""

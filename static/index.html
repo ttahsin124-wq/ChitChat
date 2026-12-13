@@ -496,7 +496,8 @@
     }
 
     #forgotBtn,
-    #logoutBtn {
+    #logoutBtn,
+    #roomDeleteBtn {
       margin-left: 14px
     }
 
@@ -847,6 +848,10 @@
           <form id="inviteForm" class="prompt"><span>+</span><input id="inviteInput" maxlength="16"
               placeholder="add someone by name" aria-label="Add someone to this private room by name" autocomplete="off">
           </form>
+          <p class="typing">
+            <button type="button" class="link" id="roomPassBtn">make private</button>
+            <button type="button" class="link" id="roomDeleteBtn">delete room</button>
+          </p>
         </div>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
@@ -1097,6 +1102,7 @@
     function drawStatus() { // private chat: is the other person online; room: who owns it, and am I muted
       $('ownerBar').hidden = !!dmWith || roomOwner !== me;
       $('inviteForm').hidden = !privateRooms.has(current); // public rooms need no invitations
+      $('roomPassBtn').textContent = privateRooms.has(current) ? 'change password' : 'make private';
       if (!dmWith) {
         const lines = [];
         if (roomOwner === me) lines.push('your room: you can delete messages, kick and mute people');
@@ -1240,6 +1246,13 @@
       const user = $('inviteInput').value.trim();
       $('inviteInput').value = '';
       if (user) send({ type: 'invite', user });
+    };
+    $('roomPassBtn').onclick = () => {
+      const password = prompt(`New password for #${current} (4 or more characters).\nThe old password stops working; people already in the room keep their access.`);
+      if (password) send({ type: 'room_password', password });
+    };
+    $('roomDeleteBtn').onclick = () => {
+      if (confirm(`Delete #${current} and all its messages for everyone? This can't be undone.`)) send({ type: 'room_delete' });
     };
 
     // ---- account page: change password, or replace a lost recovery code ----
