@@ -26,6 +26,7 @@ class Database:
                           recovery BLOB)""")  # SHA-256 of the account's recovery code (NULL = none yet)
         self.add_column("users", "recovery BLOB")
         self.add_column("users", "last_seen REAL")  # when they last went offline
+        self.add_column("users", "color TEXT")  # avatar color they picked (NULL = one picked from their name)
         self.query("""CREATE TABLE IF NOT EXISTS room_reads (
                           user    TEXT NOT NULL,
                           room    TEXT NOT NULL,
@@ -157,6 +158,13 @@ class Database:
     def counts(self):
         """(accounts, stored messages), for the server stats page."""
         return (self.query("SELECT count(*) FROM users")[0][0], self.query("SELECT count(*) FROM messages")[0][0])
+
+    def set_color(self, name, color):
+        self.query("UPDATE users SET color = ? WHERE name = ?", (color, name))
+
+    def colors(self):
+        """{name: color} of everyone who picked an avatar color."""
+        return dict(self.query("SELECT name, color FROM users WHERE color IS NOT NULL"))
 
     def set_last_seen(self, name, ts):
         self.query("UPDATE users SET last_seen = ? WHERE name = ?", (ts, name))

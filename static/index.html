@@ -177,6 +177,36 @@
       gap: 14px
     }
 
+    /* avatar: a circle with the first letter, in the color the person picked */
+    .avatar {
+      display: inline-grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      margin-right: 8px;
+      color: #111;
+      font-size: 11px;
+      vertical-align: middle
+    }
+
+    #colorPick {
+      display: flex;
+      gap: 10px;
+      margin-top: 8px
+    }
+
+    #colorPick button {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 2px solid transparent
+    }
+
+    #colorPick button[aria-pressed="true"] {
+      border-color: var(--text)
+    }
+
     .text a {
       color: var(--accent);
       text-decoration: underline;
@@ -1008,6 +1038,8 @@
           </div>
         </form>
         <p id="accountMsg" role="status"></p>
+        <p>Your color (the circle beside your messages):</p>
+        <div id="colorPick" role="group" aria-label="Your avatar color"></div>
       </div>
       <div id="statsView" hidden>
         <div class="head">
@@ -1102,6 +1134,7 @@
     let groupRooms = new Set(); // group chats I'm in (shown with 👥)
     let roomOwner = null, muted = new Set(); // the current room's owner, and who they muted
     let roomUnread = {}; // room -> messages there I haven't seen yet
+    const colors = {}; // name -> avatar color they picked
 
     // one form for three jobs: sign in, create account (adds the name field),
     // and reset password (adds the recovery code field; the password box takes the new password)
@@ -1233,6 +1266,10 @@
       } else if (m.type === 'unread') {
         roomUnread[m.room] = (roomUnread[m.room] || 0) + 1;
         renderRooms();
+      } else if (m.type === 'colors') {
+        Object.assign(colors, m.colors);
+        document.querySelectorAll('.avatar').forEach(a => a.style.background = colorOf(a.dataset.user));
+        drawColorPick();
       } else if (m.type === 'found') {
         showFound(m);
       } else if (m.type === 'invited') {
@@ -1687,7 +1724,7 @@
       $('curPass').value = $('newPass').value = '';
       if (open) $('curPass').focus();
     }
-    $('accountBtn').onclick = () => showAccount(true);
+    $('accountBtn').onclick = () => { showAccount(true); drawColorPick(); };
     $('accountBack').onclick = () => showAccount(false);
     let newPassword = null; // becomes creds.password if the server accepts the change
     $('accountForm').onsubmit = e => {
@@ -1812,7 +1849,7 @@
       const li = el('li', m.from === me ? 'mine' : '');
       li.dataset.id = m.id; // lets "edited" / "deleted" / "reactions" events find this line later
       const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      li.append(el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
+      li.append(avatar(m.from), el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
       if (m.type === 'dm' && m.from === me) { // private message I sent: ✓ sent, ✓✓ read
         const tick = el('span', 'tick' + (m.seen ? ' read' : ''), m.seen ? '✓✓' : '✓');
         tick.title = m.seen ? 'Read' : 'Sent';
@@ -1877,6 +1914,29 @@
         return a;
       }));
       return span;
+    }
+
+    // ---- avatars: a colored circle with the first letter; the color is picked on the account page ----
+    const COLORS = ['#aa88ff', '#ff7eb6', '#6ec8ff', '#5fd69a', '#f2c94c', '#ff9a5c', '#3ccfcf', '#ff6b6b']; // must match the server
+    const colorOf = name => colors[name] || COLORS[[...name].reduce((h, c) => h + c.charCodeAt(0), 0) % COLORS.length];
+    function avatar(name) {
+      const a = el('span', 'avatar', name[0].toUpperCase());
+      a.dataset.user = name;
+      a.style.background = colorOf(name);
+      a.setAttribute('aria-hidden', 'true');
+      return a;
+    }
+    function drawColorPick() {
+      if (!me) return;
+      $('colorPick').replaceChildren(...COLORS.map(color => {
+        const b = el('button');
+        b.type = 'button';
+        b.style.background = color;
+        b.setAttribute('aria-label', `Color ${color}`);
+        b.setAttribute('aria-pressed', colorOf(me) === color);
+        b.onclick = () => send({ type: 'color', color });
+        return b;
+      }));
     }
     function drawReactions(li, reactions = {}) {
       // one pill per emoji: "🔥 2"; pills I gave are highlighted; clicking a pill toggles mine

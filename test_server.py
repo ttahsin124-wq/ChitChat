@@ -543,6 +543,15 @@ class ChatTest(unittest.TestCase):
         grpb.send(type="join", room="club")
         self.assertEqual(grpb.until("error")["text"], "#club is a group: only people its owner added can go in")
 
+    def test_avatar_colors(self):
+        cola = self.peer("cola")
+        cola.until("joined")
+        cola.send(type="color", color="#123456")
+        self.assertEqual(cola.until("error")["text"], "Pick one of the colors shown")
+        cola.send(type="color", color="#5fd69a")
+        self.assertEqual(cola.until("colors")["colors"], {"cola": "#5fd69a"})
+        self.assertEqual(self.peer("colb").until("colors")["colors"].get("cola"), "#5fd69a")  # sent at sign-in
+
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
         pip.until("joined", room="lobby")

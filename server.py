@@ -30,6 +30,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"stats"}  (server numbers: who's online, traffic, uptime)
                      {"type":"forward","id":..,"to":"#room" or a name}  (send a copy of a message elsewhere)
                      {"type":"leave"}  (leave the private room or group I'm in for good)
+                     {"type":"color","color":one of COLORS}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -37,7 +38,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
-                     | unread (room: a new message in a room I'm not in)
+                     | unread (room: a new message in a room I'm not in) | colors ({name: color})
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -68,6 +69,7 @@ MAX_ROOMS = 24
 MAX_LINE = 65536  # bytes per line; a longer line disconnects the client
 MAX_FILE = 2 * 1024 * 1024  # biggest file people can share (2 MB)
 CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON line under MAX_LINE
+COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3ccfcf", "#ff6b6b")  # avatar colors
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
@@ -177,6 +179,7 @@ class ChatServer:
             self.sign_in(me, name)
             # recovery_code is shown once: for a new account, an older one without a code, or after a reset
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
+            me.send(type="colors", colors=self.db.colors())
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
@@ -244,6 +247,8 @@ class ChatServer:
                     self.forward(me, as_int(msg.get("id")), str(msg.get("to", "")))
                 elif msg.get("type") == "leave":
                     self.leave(me)
+                elif msg.get("type") == "color":
+                    self.set_color(me, str(msg.get("color", "")))
                 elif msg.get("type") == "vote":
                     self.vote(me, as_int(msg.get("id")), as_int(msg.get("choice")))
         finally:
@@ -765,6 +770,15 @@ class ChatServer:
             return me.send(type="error", text=f"You own #{room}: delete it instead")
         self.db.remove_member(room, me.name)
         self.join(me, "lobby")  # says "left" in the room, and the group drops out of my room list
+
+    def set_color(self, me, color):
+        if color not in COLORS:
+            return me.send(type="error", text="Pick one of the colors shown")
+        self.db.set_color(me.name, color)
+        with self.lock:
+            everyone = list(self.clients)
+        for c in everyone:
+            c.send(type="colors", colors={me.name: color})
 
     def stats(self, me):
         with self.lock:
