@@ -53,7 +53,7 @@ class Bridge(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         sid = parse_qs(url.query).get("sid", [""])[0]
         size = int(self.headers.get("Content-Length") or 0)
-        if size > 8192:
+        if size > 65536:  # one file piece (48 KB of base64) plus a little JSON fits; the server checks again
             return self.reply(413, error("too large"))
         try:
             body = json.loads(self.rfile.read(size) or b"{}")

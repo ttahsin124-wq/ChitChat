@@ -15,15 +15,20 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"react","id":..,"emoji":..}  (toggle an emoji reaction)
                      {"type":"read","with":..}  (I've read that person's private messages)
                      {"type":"change_password","old":..,"new":..}  /  {"type":"new_code","password":..}
+                     {"type":"file_start","name":..,"mime":..,"size":..,"to"?,"reply_to"?}, then
+                     {"type":"file_chunk","data":<base64 piece>} ... then {"type":"file_end"}  (share a file)
+                     {"type":"file_get","id":..}  (download one; it comes back as file_part pieces)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
+                     | file_part (id, data, last)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
 
 Run:  python server.py [host] [port]     (host 0.0.0.0 lets other machines on the LAN join)
 """
+import base64
 import json
 import re
 import socket
@@ -42,7 +47,9 @@ ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,16}")
 EMAIL_RE = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}")
 MAX_ROOMS = 24
-MAX_LINE = 4096  # bytes per line; a longer line disconnects the client
+MAX_LINE = 65536  # bytes per line; a longer line disconnects the client
+MAX_FILE = 2 * 1024 * 1024  # biggest file people can share (2 MB)
+CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON line under MAX_LINE
 
 
 def read(lines):
@@ -74,6 +81,7 @@ class Client:
     def __init__(self, sock):
         self.sock, self.name, self.email, self.room = sock, None, None, None
         self.replaced = False  # True when the same account signed in again somewhere else
+        self.upload = None  # the file this client is sending us right now, piece by piece
         self._wlock = threading.Lock()  # stops two threads interleaving bytes of different messages
 
     def send(self, **msg):
@@ -157,6 +165,14 @@ class ChatServer:
                     self.change_password(me, str(msg.get("old", "")), str(msg.get("new", "")))
                 elif msg.get("type") == "new_code":
                     self.new_code(me, str(msg.get("password", "")))
+                elif msg.get("type") == "file_start":
+                    self.file_start(me, msg)
+                elif msg.get("type") == "file_chunk":
+                    self.file_chunk(me, str(msg.get("data", "")))
+                elif msg.get("type") == "file_end":
+                    self.file_end(me)
+                elif msg.get("type") == "file_get":
+                    self.file_get(me, as_int(msg.get("id")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -246,20 +262,21 @@ class ChatServer:
         self.room_event(room, f"{me.name} joined")
         self.broadcast_rooms()
 
-    def chat(self, me, text, reply_to=None):
+    def chat(self, me, text, reply_to=None, upload=None):
         text = text.strip()[:500]
         if not text:
             return
         reply = self.quote(me.room, reply_to)
+        file = self.store_file(upload)
         msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
-               "reactions": {}, "reply": reply}
+               "reactions": {}, "reply": reply, "file": file}
         with self.lock:
-            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"], reply and reply["id"])
+            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
 
-    def direct(self, me, to, text, reply_to=None):
+    def direct(self, me, to, text, reply_to=None, upload=None):
         """Private message: saved, then sent only to the two people in the conversation."""
         text, to = text.strip()[:500], self.db.find_name(to)
         if not to:
@@ -268,10 +285,11 @@ class ChatServer:
             return
         key = dm_key(me.name, to)
         reply = self.quote(key, reply_to)
+        file = self.store_file(upload)
         msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
-               "seen": False, "reactions": {}, "reply": reply}
+               "seen": False, "reactions": {}, "reply": reply, "file": file}
         with self.lock:
-            msg["id"] = self.db.save_message(key, me.name, text, msg["ts"], reply and reply["id"])
+            msg["id"] = self.db.save_message(key, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
             both = [c for c in self.clients if c.name in (me.name, to)]
         for c in both:
             c.send(**msg)
@@ -300,8 +318,60 @@ class ChatServer:
         rows = self.db.recent_messages(key)
         reactions = self.db.reactions_for([row[0] for row in rows])
         return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
-                 "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to)}
-                for i, sender, text, ts, edited, seen, reply_to in rows]
+                 "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to),
+                 "file": file_id and self.db.file_info(file_id)}
+                for i, sender, text, ts, edited, seen, reply_to, file_id in rows]
+
+    # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----
+    def file_start(self, me, msg):
+        size = as_int(msg.get("size"))
+        if size is None or not 0 < size <= MAX_FILE:
+            me.upload = None
+            return me.send(type="error", text="Files can be up to 2 MB")
+        me.upload = {"name": str(msg.get("name", "")).strip()[-100:] or "file",  # keep the end: the extension
+                     "mime": str(msg.get("mime", ""))[:100], "size": size, "data": bytearray(),
+                     "to": str(msg.get("to") or ""), "reply_to": as_int(msg.get("reply_to"))}
+
+    def file_chunk(self, me, data):
+        up = me.upload
+        if not up:
+            return
+        try:
+            up["data"] += base64.b64decode(data, validate=True)
+        except ValueError:  # not valid base64
+            me.upload = None
+            return me.send(type="error", text="The file arrived damaged; please send it again")
+        if len(up["data"]) > up["size"]:
+            me.upload = None
+            me.send(type="error", text="The file is bigger than it said")
+
+    def file_end(self, me):
+        up, me.upload = me.upload, None
+        if not up or len(up["data"]) != up["size"]:
+            return me.send(type="error", text="The file didn't arrive completely; please send it again")
+        if up["to"]:
+            self.direct(me, up["to"], up["name"], up["reply_to"], up)
+        else:
+            self.chat(me, up["name"], up["reply_to"], up)
+
+    def store_file(self, upload):
+        """Save a finished upload; returns what messages show about it ({"id", "name", "mime", "size"})."""
+        if not upload:
+            return None
+        return self.db.file_info(self.db.save_file(upload["name"], upload["mime"], upload["data"]))
+
+    def can_see(self, me, key):
+        """May `me` see what was said in room / private chat `key`?"""
+        return me.name.lower() in key[3:].split("|") if key.startswith("dm:") else True
+
+    def file_get(self, me, file_id):
+        """Send a file's bytes in base64 pieces; the last one says last=True."""
+        found = self.db.file_data(file_id) if file_id else None
+        if not found or not self.can_see(me, found[0]):
+            return me.send(type="error", text="No such file")
+        data = base64.b64encode(found[1]).decode()
+        for start in range(0, len(data), CHUNK):
+            me.send(type="file_part", id=file_id, data=data[start:start + CHUNK], last=start + CHUNK >= len(data))
 
     def quote(self, key, msg_id):
         """The bit of message `msg_id` that a reply shows above itself; None if that message isn't in
@@ -348,7 +418,7 @@ class ChatServer:
         if emoji not in REACTIONS or not found:
             return
         key = found[0]
-        if key.startswith("dm:") and me.name.lower() not in key[3:].split("|"):
+        if not self.can_see(me, key):
             return  # no reacting inside someone else's private chat
         reactions = self.db.toggle_reaction(msg_id, me.name, emoji)
         for c in self.audience(key):

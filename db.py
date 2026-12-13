@@ -36,6 +36,13 @@ class Database:
         self.add_column("messages", "edited INTEGER NOT NULL DEFAULT 0")
         self.add_column("messages", "seen INTEGER NOT NULL DEFAULT 0")  # private messages: 1 once the other person read it
         self.add_column("messages", "reply_to INTEGER")  # id of the message this one answers (NULL = not a reply)
+        self.add_column("messages", "file_id INTEGER")  # a shared file (NULL = plain text message)
+        self.query("""CREATE TABLE IF NOT EXISTS files (
+                          id   INTEGER PRIMARY KEY,
+                          name TEXT NOT NULL,
+                          mime TEXT NOT NULL,
+                          size INTEGER NOT NULL,
+                          data BLOB NOT NULL)""")
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
         self.query("""CREATE TABLE IF NOT EXISTS reactions (
                           message_id INTEGER NOT NULL,
@@ -144,15 +151,17 @@ class Database:
     def room_names(self):
         return [name for (name,) in self.query("SELECT name FROM rooms ORDER BY rowid")]
 
-    def save_message(self, room, sender, text, ts, reply_to=None):
+    def save_message(self, room, sender, text, ts, reply_to=None, file_id=None):
         """Store a message and return its id (used later to edit or delete it)."""
         with self.lock, self.conn:
-            return self.conn.execute("INSERT INTO messages (room, sender, text, ts, reply_to) VALUES (?, ?, ?, ?, ?)",
-                                     (room, sender, text, ts, reply_to)).lastrowid
+            return self.conn.execute(
+                "INSERT INTO messages (room, sender, text, ts, reply_to, file_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (room, sender, text, ts, reply_to, file_id)).lastrowid
 
     def recent_messages(self, room, limit=50):
-        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited, seen, reply_to)."""
-        rows = self.query("SELECT id, sender, text, ts, edited, seen, reply_to FROM messages "
+        """The last `limit` messages of a room, oldest first,
+        as (id, sender, text, ts, edited, seen, reply_to, file_id)."""
+        rows = self.query("SELECT id, sender, text, ts, edited, seen, reply_to, file_id FROM messages "
                           "WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
         return rows[::-1]
 
@@ -171,9 +180,27 @@ class Database:
         self.query("UPDATE messages SET text = ?, edited = 1 WHERE id = ?", (text, msg_id))
 
     def delete_message(self, msg_id):
-        with self.lock, self.conn:  # both deletes happen together, or neither
+        with self.lock, self.conn:  # all deletes happen together, or none
             self.conn.execute("DELETE FROM reactions WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM files WHERE id = (SELECT file_id FROM messages WHERE id = ?)", (msg_id,))
             self.conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
+
+    # ---- shared files ----
+    def save_file(self, name, mime, data):
+        with self.lock, self.conn:
+            return self.conn.execute("INSERT INTO files (name, mime, size, data) VALUES (?, ?, ?, ?)",
+                                     (name, mime, len(data), bytes(data))).lastrowid
+
+    def file_info(self, file_id):
+        """{"id", "name", "mime", "size"} of a file (what a message shows), or None."""
+        rows = self.query("SELECT name, mime, size FROM files WHERE id = ?", (file_id,))
+        return dict(zip(("id", "name", "mime", "size"), (file_id, *rows[0]))) if rows else None
+
+    def file_data(self, file_id):
+        """(room the file was shared in, its bytes), or None."""
+        rows = self.query("SELECT m.room, f.data FROM files f JOIN messages m ON m.file_id = f.id WHERE f.id = ?",
+                          (file_id,))
+        return rows[0] if rows else None
 
     # ---- emoji reactions ----
     def toggle_reaction(self, msg_id, user, emoji):

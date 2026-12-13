@@ -1,5 +1,7 @@
 """Self-check for the chat server. Run: python -m unittest test_server.py"""
+import base64
 import json
+import os
 import socket
 import ssl
 import tempfile
@@ -132,6 +134,41 @@ class ChatTest(unittest.TestCase):
         old = self.peer("xia", kind="reset", code=first_code, password="third-pass-1")
         self.assertEqual(old.until("error")["text"], "Wrong email or recovery code")  # old code was replaced
         self.peer("xia", register=False, password="another-pass").until("welcome", name="xia")
+
+    def send_file(self, peer, data, **extra):
+        """Share `data` the way the web page does: start, base64 pieces, end."""
+        b64 = base64.b64encode(data).decode()
+        peer.send(type="file_start", name="photo.png", mime="image/png", size=len(data), **extra)
+        for start in range(0, len(b64), 48_000):
+            peer.send(type="file_chunk", data=b64[start:start + 48_000])
+        peer.send(type="file_end")
+
+    def fetch_file(self, peer, file_id):
+        peer.send(type="file_get", id=file_id)
+        parts = []
+        while not parts or not parts[-1]["last"]:
+            parts.append(peer.first_of("file_part", "error"))
+            if parts[-1]["type"] == "error":
+                return parts[-1]["text"]
+        return base64.b64decode("".join(p["data"] for p in parts))
+
+    def test_files_travel_in_pieces(self):
+        yan, zed, amy = self.peer("yan"), self.peer("zed"), self.peer("amy")
+        for p in (yan, zed, amy):
+            p.until("joined")
+        data = os.urandom(100_000)  # big enough to need 3 pieces each way
+        self.send_file(yan, data)
+        msg = zed.until("msg", text="photo.png")
+        self.assertEqual(msg["file"], {"id": msg["file"]["id"], "name": "photo.png", "mime": "image/png", "size": 100_000})
+        self.assertEqual(self.fetch_file(zed, msg["file"]["id"]), data)
+
+        self.send_file(yan, b"just for zed", to="zed")  # a private file
+        private = zed.until("dm", text="photo.png")["file"]["id"]
+        self.assertEqual(self.fetch_file(zed, private), b"just for zed")
+        self.assertEqual(self.fetch_file(amy, private), "No such file")  # not amy's conversation
+
+        yan.send(type="file_start", name="huge.bin", mime="", size=3 * 1024 * 1024)
+        self.assertEqual(yan.until("error")["text"], "Files can be up to 2 MB")
 
     def test_register_rules(self):
         self.peer("dave").until("welcome")

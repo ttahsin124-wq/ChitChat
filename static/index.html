@@ -297,6 +297,31 @@
       color: var(--accent)
     }
 
+    #fileBtn {
+      font-size: 15px;
+      transition: transform .15s
+    }
+
+    #fileBtn:hover {
+      transform: scale(1.2)
+    }
+
+    .shot {
+      display: block;
+      max-width: 100%;
+      max-height: 200px;
+      margin-top: 4px;
+      border: 1px solid var(--line)
+    }
+
+    .filelink {
+      display: block;
+      margin-top: 4px;
+      text-transform: none;
+      text-decoration: underline;
+      text-underline-offset: 3px
+    }
+
     button.chip {
       transition: background .3s
     }
@@ -797,11 +822,14 @@
         <p id="replyBar" class="typing" hidden>replying to <span id="replyText"></span> · esc or <button type="button"
             class="link" id="cancelReply">cancel</button></p>
         <p id="typing" class="typing" aria-live="polite"></p>
+        <p id="uploadBar" class="typing" hidden></p>
         <div id="emojiPanel" hidden></div>
         <form id="sendForm" class="prompt">
           <span>&gt;</span><input id="msgInput" maxlength="500" placeholder="message" aria-label="Message"
             autocomplete="off">
           <button type="button" id="emojiBtn" aria-label="Insert emoji" aria-expanded="false">🙂</button>
+          <button type="button" id="fileBtn" aria-label="Send a file or picture (up to 2 MB)">📎</button>
+          <input type="file" id="fileInput" hidden>
         </form>
       </div>
     </section>
@@ -951,12 +979,15 @@
         if (m.type === 'edited') {
           const entry = roomLog.find(e => e.id === m.id);
           if (entry) Object.assign(entry, { text: m.text, edited: true });
-          if (li) { li.querySelector('.text').textContent = m.text; li.querySelector('.edited').textContent = 'edited'; }
+          const text = li?.querySelector('.text'); // file messages have no text line
+          if (text) { text.textContent = m.text; li.querySelector('.edited').textContent = 'edited'; }
         } else {
           roomLog = roomLog.filter(e => e.id !== m.id);
           if (li) li.remove();
           if (editingId === m.id) stopEdit();
         }
+      } else if (m.type === 'file_part') {
+        gotFilePart(m);
       } else if (m.type === 'account') {
         accountAnswer(m);
       } else if (m.type === 'error') {
@@ -1054,6 +1085,66 @@
       $('emojiPanel').hidden = !opening;
       $('emojiBtn').setAttribute('aria-expanded', opening);
     };
+
+    // ---- files: sent to the server in 48 KB base64 pieces, and fetched back the same way ----
+    const MAX_FILE = 2 * 1024 * 1024, CHUNK = 48000; // must match the server
+    const IMAGE = /^image\/(png|jpeg|gif|webp)$/; // shown inside the chat; anything else is a download
+    $('fileBtn').onclick = () => $('fileInput').click();
+    $('fileInput').onchange = async () => {
+      const file = $('fileInput').files[0];
+      $('fileInput').value = ''; // so picking the same file again still works
+      if (!file) return;
+      if (file.size > MAX_FILE || !file.size) return note('Files can be up to 2 MB', true);
+      const data = await new Promise((done, fail) => { // the file as base64 text
+        const reader = new FileReader();
+        reader.onload = () => done(reader.result.split(',')[1]); // drop the "data:...;base64," start
+        reader.onerror = fail;
+        reader.readAsDataURL(file);
+      });
+      const bar = $('uploadBar');
+      bar.hidden = false;
+      await send({ type: 'file_start', name: file.name, mime: file.type, size: file.size, to: dmWith, reply_to: replyingTo });
+      stopReply();
+      for (let start = 0; start < data.length; start += CHUNK) {
+        bar.textContent = `sending ${file.name}… ${Math.round(100 * start / data.length)}%`;
+        await send({ type: 'file_chunk', data: data.slice(start, start + CHUNK) }); // one piece at a time, in order
+      }
+      await send({ type: 'file_end' });
+      bar.hidden = true;
+    };
+
+    const downloads = new Map(); // file id -> { parts, type, promise of a Blob }
+    function getFile(f) {
+      if (!downloads.has(f.id)) {
+        const d = { parts: [], type: IMAGE.test(f.mime) ? f.mime : 'application/octet-stream' };
+        d.promise = new Promise(done => d.done = done);
+        downloads.set(f.id, d);
+        send({ type: 'file_get', id: f.id });
+      }
+      return downloads.get(f.id).promise;
+    }
+    function gotFilePart(m) {
+      const d = downloads.get(m.id);
+      if (!d) return;
+      d.parts.push(m.data);
+      if (m.last) d.done(new Blob([Uint8Array.from(atob(d.parts.join('')), c => c.charCodeAt(0))], { type: d.type }));
+    }
+    function showFile(li, f) {
+      if (IMAGE.test(f.mime)) { // pictures appear in the chat by themselves
+        const img = el('img', 'shot');
+        img.alt = f.name;
+        getFile(f).then(blob => img.src = URL.createObjectURL(blob));
+        return li.append(img);
+      }
+      const link = el('button', 'filelink', `📎 ${f.name} (${Math.ceil(f.size / 1024)} KB)`);
+      link.type = 'button';
+      link.dataset.cursor = 'save';
+      link.onclick = async () => {
+        const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await getFile(f)), download: f.name });
+        a.click();
+      };
+      li.append(link);
+    }
 
     // ---- editing: the message goes back into the input; Enter saves, Esc cancels ----
     let editingId = null;
@@ -1198,13 +1289,10 @@
       const palette = el('div', 'palette');
       palette.hidden = true;
       palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
-      tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text').textContent })),
+      tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text')?.textContent ?? m.text })),
         tool('react', () => palette.hidden = !palette.hidden));
-      if (m.from === me) {
-        tools.append(
-          tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)),
-          tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
-      }
+      if (m.from === me && !m.file) tools.append(tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)));
+      if (m.from === me) tools.append(tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
       li.append(tools);
       if (m.reply) { // the message this one answers; click to jump to it
         const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);
@@ -1213,7 +1301,9 @@
           ?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
         li.append(quote);
       }
-      li.append(el('span', 'text', m.text), palette, el('div', 'reacts'));
+      if (m.file) showFile(li, m.file);
+      else li.append(el('span', 'text', m.text));
+      li.append(palette, el('div', 'reacts'));
       drawReactions(li, m.reactions);
       push(li);
     }
