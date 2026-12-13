@@ -6,6 +6,7 @@ at login we hash what the user typed the same way and compare.
 import hashlib
 import hmac
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -20,7 +21,12 @@ class Database:
                           name    TEXT NOT NULL UNIQUE COLLATE NOCASE,
                           salt    BLOB NOT NULL,
                           pw_hash BLOB NOT NULL,
-                          created REAL NOT NULL)""")
+                          created REAL NOT NULL,
+                          recovery BLOB)""")  # SHA-256 of the account's recovery code (NULL = none yet)
+        try:  # databases made before recovery codes existed lack the column
+            self.query("ALTER TABLE users ADD COLUMN recovery BLOB")
+        except sqlite3.OperationalError:
+            pass  # already there
         self.query("CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY)")
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
@@ -54,7 +60,7 @@ class Database:
             return "That email is already registered"  # checked first: it's the more useful message
         salt = os.urandom(16)
         try:
-            self.query("INSERT INTO users VALUES (?, ?, ?, ?, ?)",
+            self.query("INSERT INTO users (email, name, salt, pw_hash, created) VALUES (?, ?, ?, ?, ?)",
                        (email, name, salt, self.hash_password(password, salt), time.time()))
         except sqlite3.IntegrityError as e:  # UNIQUE rule broken
             return "That email is already registered" if "email" in str(e) else "That name is taken"
@@ -75,6 +81,29 @@ class Database:
         with self.lock, self.conn:
             return self.conn.execute("UPDATE users SET salt = ?, pw_hash = ? WHERE email = ?",
                                      (salt, self.hash_password(password, salt), email)).rowcount == 1
+
+    # ---- recovery codes: the way to reset a forgotten password from the app ----
+    # The code is 16 random hex digits (64 bits), far too many to guess, so a plain SHA-256 is enough to store it.
+    @staticmethod
+    def hash_code(code):
+        return hashlib.sha256(code.strip().lower().encode()).digest()
+
+    def new_recovery_code(self, email):
+        """Give the account a recovery code if it has none. Returns the new code, or None if it already had one."""
+        code = "-".join(secrets.token_hex(2) for _ in range(4))  # looks like 3f9a-07c2-b1e4-5d60
+        with self.lock, self.conn:
+            made = self.conn.execute("UPDATE users SET recovery = ? WHERE email = ? AND recovery IS NULL",
+                                     (self.hash_code(code), email)).rowcount
+        return code if made else None
+
+    def reset_with_code(self, email, code, password):
+        """Right recovery code: set the new password and use the code up. Returns the account's name, or None."""
+        salt = os.urandom(16)
+        with self.lock, self.conn:
+            changed = self.conn.execute(
+                "UPDATE users SET salt = ?, pw_hash = ?, recovery = NULL WHERE email = ? AND recovery = ?",
+                (salt, self.hash_password(password, salt), email, self.hash_code(code))).rowcount
+        return self.query("SELECT name FROM users WHERE email = ?", (email,))[0][0] if changed else None
 
     def accounts(self):
         """(name, email) of every account, for the reset tool."""

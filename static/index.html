@@ -416,6 +416,17 @@
       text-transform: none
     }
 
+    #forgotBtn {
+      margin-left: 14px
+    }
+
+    .code {
+      font-size: 20px;
+      letter-spacing: .12em;
+      color: var(--accent);
+      user-select: all
+    }
+
     .action {
       margin-top: 16px;
       background: #e6e6e6;
@@ -683,18 +694,28 @@
     <section class="about" id="panel">
       <div id="loginView">
         <h2 class="blend" id="authTitle">[sign in]</h2>
-        <p>Sign in with your email and password. Every message travels to the server over TLS-encrypted TCP.</p>
+        <p id="authHelp">Sign in with your email and password. Every message travels to the server over TLS-encrypted TCP.</p>
         <form id="loginForm">
           <label class="prompt" id="nameRow" hidden><span>&gt;</span><input id="nameInput" maxlength="16"
               placeholder="display name" aria-label="Display name" autocomplete="nickname"></label>
           <label class="prompt"><span>@</span><input id="emailInput" type="email" maxlength="254" placeholder="email"
               aria-label="Email" autocomplete="email" required autofocus></label>
+          <label class="prompt" id="codeRow" hidden><span>#</span><input id="codeInput" maxlength="40"
+              placeholder="recovery code" aria-label="Recovery code" autocomplete="off" spellcheck="false"></label>
           <label class="prompt"><span>*</span><input id="passInput" type="password" maxlength="128"
               placeholder="password" aria-label="Password" autocomplete="current-password" required></label>
           <button class="action" id="authSubmit">sign in -&gt;</button>
         </form>
         <p id="loginError" role="alert"></p>
         <button type="button" class="link" id="authSwitch">No account? Create one</button>
+        <button type="button" class="link" id="forgotBtn">Forgot password?</button>
+      </div>
+      <div id="codeView" hidden>
+        <h2 class="blend">[recovery code]</h2>
+        <p>Write this code down somewhere safe. If you ever forget your password, click "Forgot password?" and
+          enter it to set a new one. It is shown only this once.</p>
+        <p class="code" id="codeText"></p>
+        <button type="button" class="action" id="codeDone">I saved it -&gt;</button>
       </div>
       <div id="chatView" hidden>
         <div class="head">
@@ -744,33 +765,60 @@
     const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
     const join = room => room && room !== current && send({ type: 'join', room });
 
-    // one form for both: "create account" mode just shows the name field
-    let registering = false;
-    $('authSwitch').onclick = () => {
-      registering = !registering;
-      $('nameRow').hidden = !registering;
-      $('nameInput').required = registering;
-      $('authTitle').textContent = registering ? '[create account]' : '[sign in]';
-      $('authSubmit').textContent = registering ? 'create account ->' : 'sign in ->';
-      $('authSwitch').textContent = registering ? 'Have an account? Sign in' : 'No account? Create one';
-      $('passInput').autocomplete = registering ? 'new-password' : 'current-password';
-      $('loginError').textContent = '';
+    // one form for three jobs: sign in, create account (adds the name field),
+    // and reset password (adds the recovery code field; the password box takes the new password)
+    const MODES = {
+      login: ['[sign in]', 'sign in ->', 'password', 'current-password',
+        'Sign in with your email and password. Every message travels to the server over TLS-encrypted TCP.'],
+      register: ['[create account]', 'create account ->', 'password', 'new-password',
+        'Pick a display name, your email and a password of 8 or more characters.'],
+      reset: ['[reset password]', 'set new password ->', 'new password', 'new-password',
+        'Enter your email, the recovery code you saved, and a new password.'],
     };
+    let mode = 'login';
+    function setMode(next) {
+      mode = next;
+      const [title, submit, passHint, autocomplete, help] = MODES[mode];
+      $('nameRow').hidden = mode !== 'register';
+      $('nameInput').required = mode === 'register';
+      $('codeRow').hidden = mode !== 'reset';
+      $('codeInput').required = mode === 'reset';
+      $('authTitle').textContent = title;
+      $('authSubmit').textContent = submit;
+      $('passInput').placeholder = passHint;
+      $('passInput').autocomplete = autocomplete;
+      $('authHelp').textContent = help;
+      $('authSwitch').textContent = mode === 'login' ? 'No account? Create one' : 'Back to sign in';
+      $('forgotBtn').hidden = mode !== 'login';
+      $('loginError').textContent = '';
+    }
+    $('authSwitch').onclick = () => setMode(mode === 'login' ? 'register' : 'login');
+    $('forgotBtn').onclick = () => setMode('reset');
+
+    const showChat = () => {
+      $('codeView').hidden = true;
+      $('chatView').hidden = $('list').hidden = $('people').hidden = false;
+    };
+    $('codeDone').onclick = showChat;
 
     $('loginForm').onsubmit = async e => {
       e.preventDefault();
       $('loginError').textContent = '';
       $('authSubmit').disabled = true;
+      let code;
       try {
-        ({ sid, name: me } = await post('/login', {
-          register: registering, name: $('nameInput').value.trim(),
+        ({ sid, name: me, recovery_code: code } = await post('/login', {
+          mode, name: $('nameInput').value.trim(), code: $('codeInput').value.trim(),
           email: $('emailInput').value.trim(), password: $('passInput').value,
         }));
       } catch (err) { $('loginError').textContent = err.message; return; }
       finally { $('authSubmit').disabled = false; }
-      $('passInput').value = '';
+      $('passInput').value = $('codeInput').value = '';
       $('loginView').hidden = true;
-      $('chatView').hidden = $('list').hidden = $('people').hidden = false;
+      if (code) { // a new recovery code: show it once before the chat
+        $('codeText').textContent = code;
+        $('codeView').hidden = false;
+      } else showChat();
       const es = new EventSource('/events?sid=' + sid);
       es.onmessage = ev => handle(JSON.parse(ev.data));
       es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };

@@ -4,7 +4,8 @@ Wire protocol: one JSON object per line ("\\n"-delimited, UTF-8). Line framing f
 classic recv(1024) bug where two messages arrive glued together or one arrives split.
 
   client -> server   {"type":"register","email":..,"password":..,"name":..}
-                     or {"type":"login","email":..,"password":..}  (first line), then
+                     or {"type":"login","email":..,"password":..}
+                     or {"type":"reset","email":..,"code":..,"password":..}  (forgot password; first line), then
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
                      {"type":"typing"}  or  {"type":"typing","to":..}
@@ -115,13 +116,14 @@ class ChatServer:
         me = Client(sock)
         lines = sock.makefile("rb")
         try:
-            name, problem = self.authenticate(read(lines))
+            email, name, problem = self.authenticate(read(lines))
             if problem:
                 time.sleep(1)  # slows down anyone guessing passwords
                 me.send(type="error", text=problem)
                 return
             self.sign_in(me, name)
-            me.send(type="welcome", name=name)
+            # recovery_code is shown once: for a new account, an older one without a code, or after a reset
+            me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
             self.join(me, "lobby")
             while (msg := read(lines)) is not None:
                 if msg.get("type") == "join":
@@ -152,23 +154,26 @@ class ChatServer:
                 self.broadcast_rooms()
 
     def authenticate(self, hello):
-        """First message must be login or register. Returns (name, None) or (None, problem)."""
-        if not hello or hello.get("type") not in ("login", "register"):
-            return None, "Please sign in"
+        """First message must be login, register or reset. Returns (email, name, None) or (None, None, problem)."""
+        if not hello or hello.get("type") not in ("login", "register", "reset"):
+            return None, None, "Please sign in"
         email = str(hello.get("email", "")).strip().lower()
         password = str(hello.get("password", ""))
         if hello["type"] == "login":
             name = self.db.check_login(email, password)
-            return (name, None) if name else (None, "Wrong email or password")
+            return (email, name, None) if name else (None, None, "Wrong email or password")
+        if not 8 <= len(password) <= 128:
+            return None, None, "Password must be 8-128 characters"
+        if hello["type"] == "reset":  # forgot password: the recovery code proves it's your account
+            name = self.db.reset_with_code(email, str(hello.get("code", "")), password)
+            return (email, name, None) if name else (None, None, "Wrong email or recovery code")
         name = str(hello.get("name", "")).strip()
         if not EMAIL_RE.fullmatch(email) or len(email) > 254:
-            return None, "Please enter a valid email"
-        if not 8 <= len(password) <= 128:
-            return None, "Password must be 8-128 characters"
+            return None, None, "Please enter a valid email"
         if not NAME_RE.fullmatch(name):
-            return None, "Names use 1-16 letters, digits, _ or -"
+            return None, None, "Names use 1-16 letters, digits, _ or -"
         problem = self.db.create_user(email, name, password)
-        return (None, problem) if problem else (name, None)
+        return (None, None, problem) if problem else (email, name, None)
 
     def sign_in(self, me, name):
         """Add this connection. If the account was already signed in elsewhere, sign that one out."""

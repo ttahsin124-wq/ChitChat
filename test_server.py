@@ -23,10 +23,11 @@ def start_server(db_path):
 class Peer:
     """A test client. Signs in (or registers) as soon as it connects."""
 
-    def __init__(self, port, name, register=True, password=PASSWORD):
+    def __init__(self, port, name, register=True, password=PASSWORD, kind=None, **extra):
         self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5))
         self.lines = self.sock.makefile("rb")
-        self.send(type="register" if register else "login", email=f"{name.lower()}@test.dev", password=password, name=name)
+        self.send(type=kind or ("register" if register else "login"), email=f"{name.lower()}@test.dev",
+                  password=password, name=name, **extra)
 
     def send(self, **msg):
         self.sock.sendall((json.dumps(msg) + "\n").encode())
@@ -67,6 +68,18 @@ class ChatTest(unittest.TestCase):
         self.assertFalse(self.server.db.set_password("nobody@test.dev", "brand-new-pass"))
         self.assertEqual(self.peer("pia", register=False).until("error")["text"], "Wrong email or password")
         self.peer("pia", register=False, password="brand-new-pass").until("welcome", name="pia")
+
+    def test_forgot_password_with_recovery_code(self):
+        code = self.peer("quinn").until("welcome")["recovery_code"]
+        self.assertIsNone(self.peer("quinn", register=False).until("welcome")["recovery_code"])  # shown only once
+
+        def reset(c):
+            return self.peer("quinn", kind="reset", code=c, password="brand-new-pass")
+        self.assertEqual(reset("0000-0000-0000-0000").until("error")["text"], "Wrong email or recovery code")
+        new_code = reset(code.upper()).until("welcome", name="quinn")["recovery_code"]  # case doesn't matter
+        self.assertNotEqual(new_code, code)
+        self.assertEqual(reset(code).until("error")["text"], "Wrong email or recovery code")  # old code used up
+        self.peer("quinn", register=False, password="brand-new-pass").until("welcome", name="quinn")
 
     def test_register_rules(self):
         self.peer("dave").until("welcome")

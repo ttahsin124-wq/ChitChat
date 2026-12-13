@@ -80,9 +80,9 @@ class Bridge(BaseHTTPRequestHandler):
         sock = None
         try:
             sock = TLS.wrap_socket(socket.create_connection(SERVER, timeout=5))
-            hello = {"type": "register" if body.get("register") else "login",
+            hello = {"type": body.get("mode") if body.get("mode") in ("register", "reset") else "login",
                      "email": str(body.get("email", "")), "password": str(body.get("password", "")),
-                     "name": str(body.get("name", ""))}
+                     "name": str(body.get("name", "")), "code": str(body.get("code", ""))}
             sock.sendall((json.dumps(hello) + "\n").encode())
             lines = sock.makefile("rb")
             first = json.loads(lines.readline() or b"{}")
@@ -98,7 +98,8 @@ class Bridge(BaseHTTPRequestHandler):
         sock.settimeout(None)
         sid = secrets.token_urlsafe(16)
         sessions[sid] = (sock, lines)
-        self.reply(200, json.dumps({"sid": sid, "name": first["name"]}).encode())
+        self.reply(200, json.dumps({"sid": sid, "name": first["name"],
+                                    "recovery_code": first.get("recovery_code")}).encode())
 
     def events(self, sid):
         if sid not in sessions:
