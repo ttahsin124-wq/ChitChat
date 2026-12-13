@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChitChat</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+:root { --bg:#05070f; --ink:#e8ebff; --muted:#8d93b8; --line:rgba(255,255,255,.1); --glass:rgba(14,18,40,.55);
+        --cyan:#22d3ee; --violet:#a78bfa; --pink:#f472b6; --grad:linear-gradient(135deg,var(--cyan),var(--violet) 55%,var(--pink)); }
+* { box-sizing:border-box; margin:0 }
+html, body { height:100% }
+body { background:radial-gradient(1200px 800px at 30% 20%,#1a1440 0%,var(--bg) 60%); color:var(--ink);
+       font:15px/1.45 "Space Grotesk",system-ui,sans-serif; overflow:hidden }
+#scene { position:fixed; inset:0; width:100%; height:100%; display:block }
+.no3d #scene { display:none }
+[hidden] { display:none !important }
+
+.glass { background:var(--glass); backdrop-filter:blur(18px) saturate(150%); -webkit-backdrop-filter:blur(18px) saturate(150%);
+         border:1px solid var(--line); border-radius:22px;
+         box-shadow:0 30px 80px -20px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.08) }
+button, input { font:inherit; color:inherit }
+input { background:rgba(255,255,255,.06); border:1px solid var(--line); border-radius:14px; padding:12px 14px;
+        outline:none; min-width:0; transition:border-color .2s, box-shadow .2s }
+input::placeholder { color:var(--muted) }
+input:focus { border-color:var(--violet); box-shadow:0 0 0 3px rgba(167,139,250,.25) }
+button { cursor:pointer; border:0; border-radius:14px; padding:12px 18px; font-weight:600; background:var(--grad); color:#0b0d1d;
+         box-shadow:0 6px 16px -8px rgba(0,0,0,.6); transition:transform .15s, filter .2s }
+button:hover { filter:brightness(1.12); transform:translateY(-1px) }
+button:active { transform:translateY(1px) }
+:focus-visible { outline:2px solid var(--cyan); outline-offset:2px }
+
+#brand { position:fixed; top:24px; left:28px; font-weight:700; font-size:24px; pointer-events:none }
+#brand span { background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent }
+#brand small { display:block; font-weight:400; font-size:11px; color:var(--muted); letter-spacing:.16em; text-transform:uppercase }
+#hint { position:fixed; top:92px; left:calc((100vw - 420px) / 2); transform:translateX(-50%); white-space:nowrap; font-size:13px; color:var(--muted); pointer-events:none; display:none }
+.live:not(.no3d) #hint { display:block }
+
+/* login card tilts toward the pointer */
+#login { position:fixed; top:50%; left:50%; width:min(390px,90vw); padding:36px 32px; text-align:center;
+         transform:translate(-50%,-50%) perspective(900px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));
+         transition:opacity .5s, transform .5s }
+#login.gone { opacity:0; pointer-events:none; transform:translate(-50%,-50%) perspective(900px) translateZ(220px) }
+#login h1 { font-size:40px; line-height:1.1; background:var(--grad); -webkit-background-clip:text; background-clip:text; color:transparent }
+#login p { color:var(--muted); margin:8px 0 22px }
+#loginForm { display:flex; gap:10px }
+#loginForm input { flex:1 }
+#loginError { color:#fda4af; min-height:1.4em; margin:12px 0 0 !important }
+
+#chat { position:fixed; top:20px; right:20px; bottom:20px; width:min(400px,calc(100vw - 40px)); display:flex; flex-direction:column;
+        transform:perspective(1400px) rotateY(-4deg); transform-origin:right center; animation:slideIn .8s cubic-bezier(.2,.8,.2,1) }
+#chat header { display:flex; justify-content:space-between; align-items:flex-end; padding:20px 22px 12px; border-bottom:1px solid var(--line) }
+#roomName { font-size:24px }
+#online { font-size:13px; color:var(--muted) }
+#online::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#34d399;
+                  margin-right:6px }
+#roomList { display:flex; gap:6px; padding:10px 16px; overflow-x:auto; border-bottom:1px solid var(--line); scrollbar-width:none }
+#roomList button { background:rgba(255,255,255,.06); color:var(--ink); box-shadow:none; padding:6px 12px; font-size:13px;
+                   font-weight:500; white-space:nowrap; border-radius:999px }
+#roomList button[aria-pressed="true"] { background:var(--grad); color:#0b0d1d }
+#roomList .n { opacity:.6; margin-left:6px }
+#messages { flex:1; overflow-y:auto; list-style:none; padding:16px; display:flex; flex-direction:column; gap:10px; perspective:600px }
+#messages li { max-width:82%; animation:rise .45s cubic-bezier(.2,.8,.2,1); transform-origin:bottom }
+.msg { align-self:flex-start }
+.who { font-size:12px; font-weight:600; margin:0 0 3px 4px }
+.bubble { background:rgba(255,255,255,.07); border:1px solid var(--line); padding:9px 13px; border-radius:16px 16px 16px 4px; overflow-wrap:anywhere }
+.time { font-size:10px; color:var(--muted); margin:3px 6px 0 }
+.mine { align-self:flex-end }
+.mine .who { display:none }
+.mine .bubble { background:var(--grad); color:#0b0d1d; border:0; border-radius:16px 16px 4px 16px }
+.mine .time { text-align:right }
+.sys { align-self:center; font-size:12px; color:var(--muted); background:rgba(255,255,255,.04); padding:4px 12px; border-radius:999px }
+.sys.err { color:#fda4af }
+#sendForm { display:flex; gap:8px; padding:14px; border-top:1px solid var(--line) }
+#sendForm input { flex:1 }
+#newRoom { position:fixed; left:24px; bottom:24px; display:flex; gap:8px; padding:10px }
+#newRoom input { width:160px }
+
+@keyframes rise { from { opacity:0; transform:translateY(14px) rotateX(-40deg) } }
+@keyframes slideIn { from { opacity:0; transform:perspective(1400px) rotateY(-35deg) translateX(80px) } }
+@media (max-width:760px) {
+  #chat { top:auto; height:62vh; left:10px; right:10px; bottom:10px; width:auto; transform:none; animation:none }
+  #newRoom { top:78px; bottom:auto; left:16px }
+  #hint { display:none !important }
+}
+@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important } }
+</style>
+</head>
+<body>
+<canvas id="scene" aria-hidden="true"></canvas>
+<div id="brand"><span>ChitChat</span><small>Multi-room TCP chat</small></div>
+<p id="hint">Click a planet to enter its room</p>
+
+<section id="login" class="glass">
+  <h1>ChitChat</h1>
+  <p>Pick a name and step into the rooms.</p>
+  <form id="loginForm">
+    <input id="nameInput" maxlength="16" placeholder="Your name" autocomplete="off" aria-label="Your name" required autofocus>
+    <button>Enter</button>
+  </form>
+  <p id="loginError" role="alert"></p>
+</section>
+
+<aside id="chat" class="glass" hidden>
+  <header>
+    <h2 id="roomName">#lobby</h2>
+    <span id="online"></span>
+  </header>
+  <nav id="roomList" aria-label="Rooms"></nav>
+  <ol id="messages" aria-live="polite"></ol>
+  <form id="sendForm">
+    <input id="msgInput" maxlength="500" placeholder="Message" autocomplete="off" aria-label="Message">
+    <button aria-label="Send">Send</button>
+  </form>
+</aside>
+
+<form id="newRoom" class="glass" hidden>
+  <input id="roomInput" maxlength="20" placeholder="new-room" aria-label="New room name" autocomplete="off">
+  <button>Create</button>
+</form>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+let sid = null, me = null, current = null, rooms = {};
+const view = { setRooms() {}, setActive() {}, pulse() {} }; // replaced once the 3D scene loads
+
+const hue = s => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Request failed');
+  return r.status === 204 ? null : r.json();
+}
+const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
+const join = room => room && room !== current && send({ type: 'join', room });
+
+// ---- login ----
+const card = $('login');
+card.addEventListener('pointermove', e => {
+  const r = card.getBoundingClientRect();
+  card.style.setProperty('--ry', ((e.clientX - r.left) / r.width - .5) * 14 + 'deg');
+  card.style.setProperty('--rx', -((e.clientY - r.top) / r.height - .5) * 14 + 'deg');
+});
+card.addEventListener('pointerleave', () => { card.style.setProperty('--rx', '0deg'); card.style.setProperty('--ry', '0deg'); });
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    ({ sid, name: me } = await post('/login', { name: $('nameInput').value.trim() }));
+  } catch (err) { $('loginError').textContent = err.message; return; }
+  card.classList.add('gone');
+  setTimeout(() => card.hidden = true, 500);
+  $('chat').hidden = $('newRoom').hidden = false;
+  document.body.classList.add('live');
+  const es = new EventSource('/events?sid=' + sid);
+  es.onmessage = ev => handle(JSON.parse(ev.data));
+  es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };
+  addEventListener('pagehide', () => navigator.sendBeacon('/logout?sid=' + sid));
+};
+
+// ---- server events ----
+function handle(m) {
+  if (m.type === 'rooms') {
+    rooms = m.rooms; renderRooms(); view.setRooms(rooms);
+  } else if (m.type === 'joined') {
+    current = m.room;
+    $('roomName').textContent = '#' + m.room;
+    $('msgInput').placeholder = `Message #${m.room}`;
+    $('messages').replaceChildren();
+    m.history.forEach(addMsg);
+    renderRooms(); view.setActive(m.room);
+    $('msgInput').focus();
+  } else if (m.type === 'msg') {
+    if (m.room === current) addMsg(m);
+    view.pulse(m.room);
+  } else if (m.type === 'system' && m.room === current) {
+    note(m.text);
+    $('online').textContent = `${m.users.length} online`;
+    $('online').title = m.users.join(', ');
+  } else if (m.type === 'error') {
+    note(m.text, true);
+  }
+}
+
+function push(li) {
+  const box = $('messages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  box.append(li);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+function addMsg(m) {
+  const li = document.createElement('li');
+  li.className = 'msg' + (m.from === me ? ' mine' : '');
+  const who = Object.assign(document.createElement('div'), { className: 'who', textContent: m.from });
+  who.style.color = `hsl(${hue(m.from)} 85% 72%)`;
+  li.append(who,
+    Object.assign(document.createElement('div'), { className: 'bubble', textContent: m.text }),
+    Object.assign(document.createElement('div'), { className: 'time', textContent: clock(m.ts) }));
+  push(li);
+}
+function note(text, err) {
+  push(Object.assign(document.createElement('li'), { className: 'sys' + (err ? ' err' : ''), textContent: text }));
+}
+function renderRooms() {
+  $('roomList').replaceChildren(...Object.entries(rooms).map(([name, n]) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', onclick: () => join(name) });
+    b.setAttribute('aria-pressed', name === current);
+    b.setAttribute('aria-label', `${name}, ${n} online`);
+    b.append('#' + name, Object.assign(document.createElement('span'), { className: 'n', textContent: n }));
+    return b;
+  }));
+}
+
+$('sendForm').onsubmit = e => {
+  e.preventDefault();
+  const text = $('msgInput').value.trim();
+  $('msgInput').value = '';
+  if (text) send({ type: 'msg', text });
+};
+$('newRoom').onsubmit = e => {
+  e.preventDefault();
+  join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'));
+  $('roomInput').value = '';
+};
+
+// ---- 3D scene: rooms are planets orbiting a core. Chat still works if this fails to load. ----
+Promise.all([
+  import('three'),
+  import('three/addons/postprocessing/EffectComposer.js'),
+  import('three/addons/postprocessing/RenderPass.js'),
+  import('three/addons/postprocessing/UnrealBloomPass.js'),
+  import('three/addons/postprocessing/OutputPass.js'),
+]).then(async mods => { await document.fonts.ready; init3d(...mods); })
+  .catch(err => { console.warn('3D disabled:', err); document.body.classList.add('no3d'); });
+
+function init3d(THREE, { EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }) {
+  const canvas = $('scene');
+  const speed = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.1 : 1;
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x05070f);
+  scene.fog = new THREE.FogExp2(0x05070f, 0.03);
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 200);
+  camera.position.set(0, 6, 32); // flies in to z=15
+
+  scene.add(new THREE.AmbientLight(0x6070ff, 0.7));
+  const key = new THREE.PointLight(0x7dd3fc, 80, 60); key.position.set(0, 7, 5); scene.add(key);
+  const rim = new THREE.PointLight(0xf472b6, 50, 60); rim.position.set(-8, -3, -6); scene.add(rim);
+
+  const starPos = new Float32Array(2400 * 3).map(() => (Math.random() - .5) * 140);
+  const starGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xaab4ff, size: .12, transparent: true, opacity: .8 }));
+  scene.add(stars);
+
+  const core = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4, 1),
+    new THREE.MeshStandardMaterial({ color: 0x8b5cf6, emissive: 0x6d28d9, emissiveIntensity: 1.4, wireframe: true }));
+  const coreGlow = new THREE.Mesh(new THREE.SphereGeometry(.7, 32, 32), new THREE.MeshBasicMaterial({ color: 0xc4b5fd }));
+  scene.add(core, coreGlow);
+
+  const orbit = new THREE.Group(); scene.add(orbit);
+  const planets = new Map();
+  const palette = [0x22d3ee, 0xf472b6, 0xa78bfa, 0x34d399, 0xfbbf24, 0x60a5fa];
+  let active = null, hovered = null;
+
+  function makeLabel(text) {
+    const c = Object.assign(document.createElement('canvas'), { width: 512, height: 128 });
+    const g = c.getContext('2d');
+    g.font = '600 52px "Space Grotesk", system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.shadowColor = '#7c3aed'; g.shadowBlur = 18; g.fillStyle = '#e6e9ff';
+    g.fillText(text, 256, 64);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+    s.scale.set(3.4, .85, 1); s.position.y = 1.7;
+    return s;
+  }
+
+  function addPlanet(name) {
+    const color = palette[planets.size % palette.length];
+    const group = new THREE.Group();
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(.6, 48, 48),
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .3, metalness: .4 }));
+    sphere.userData.room = name;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(.95, .025, 12, 96),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .75 }));
+    ring.rotation.x = Math.PI / 2.4;
+    group.add(sphere, ring);
+    orbit.add(group); // starts at the core and glides out to its slot
+    const p = { name, group, sphere, ring, label: null, count: -1, pulse: 0, scale: 1, seed: Math.random() * 6, home: new THREE.Vector3() };
+    planets.set(name, p);
+    return p;
+  }
+
+  view.setRooms = list => {
+    for (const [name, n] of Object.entries(list)) {
+      const p = planets.get(name) || addPlanet(name);
+      if (p.count !== n) {
+        if (p.label) { p.group.remove(p.label); p.label.material.map.dispose(); p.label.material.dispose(); }
+        p.label = makeLabel(`#${name} · ${n}`); p.group.add(p.label); p.count = n;
+      }
+    }
+    [...planets.values()].forEach((p, i, all) => {
+      const a = i / all.length * Math.PI * 2;
+      p.home.set(Math.cos(a) * 6.5, Math.sin(a * 2) * .9, Math.sin(a) * 6.5);
+    });
+  };
+  view.setActive = room => { active = room; };
+  view.pulse = room => { const p = planets.get(room); if (p) p.pulse = 1; };
+  view.setRooms(rooms); view.setActive(current);
+
+  // pointer: hover + click a planet to join
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), mouse = { x: 0, y: 0 };
+  function pick(e) {
+    ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObjects([...planets.values()].map(p => p.sphere))[0];
+    return hit ? planets.get(hit.object.userData.room) : null;
+  }
+  addEventListener('pointermove', e => {
+    mouse.x = e.clientX / innerWidth - .5; mouse.y = e.clientY / innerHeight - .5;
+    hovered = sid && e.target === canvas ? pick(e) : null;
+    canvas.style.cursor = hovered ? 'pointer' : '';
+  });
+  canvas.addEventListener('click', e => { const p = sid && pick(e); if (p) join(p.name); });
+
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .85, .5, .2));
+  composer.addPass(new OutputPass());
+
+  function resize() {
+    renderer.setSize(innerWidth, innerHeight, false);
+    composer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    // shift the scene's centre left so the chat panel (420px) doesn't cover it
+    if (innerWidth > 760) camera.setViewOffset(innerWidth, innerHeight, 210, 0, innerWidth, innerHeight);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize); resize();
+
+  const timer = new THREE.Clock(), focus = new THREE.Vector3(), want = new THREE.Vector3();
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(timer.getDelta(), .05), t = timer.elapsedTime;
+    orbit.rotation.y += dt * .08 * speed;
+    core.rotation.x += dt * .2 * speed; core.rotation.y += dt * .3 * speed;
+    coreGlow.scale.setScalar(1 + Math.sin(t * 2) * .08 * speed);
+    stars.rotation.y += dt * .01 * speed;
+
+    for (const p of planets.values()) {
+      const isActive = p.name === active;
+      p.group.position.lerp(p.home, .04);
+      p.pulse = Math.max(0, p.pulse - dt * 2);
+      const target = (1 + Math.min(p.count, 8) * .08) * (p === hovered ? 1.2 : 1) + p.pulse * .5;
+      p.scale += (target - p.scale) * .12;
+      p.sphere.scale.setScalar(p.scale); p.ring.scale.setScalar(p.scale);
+      p.sphere.position.y = Math.sin(t * 1.2 + p.seed) * .15 * speed;
+      p.ring.rotation.z += dt * (isActive ? 1.6 : .3) * speed;
+      const glow = (isActive ? 1.3 : .3) + p.pulse;
+      p.sphere.material.emissiveIntensity += (glow - p.sphere.material.emissiveIntensity) * .1;
+    }
+
+    // camera flies in, follows the pointer a little, and leans toward the active room
+    const a = active && planets.get(active);
+    if (a) a.sphere.getWorldPosition(want).multiplyScalar(.3); else want.set(0, 0, 0);
+    focus.lerp(want, .03);
+    camera.position.x += (mouse.x * 4 - camera.position.x) * .03;
+    camera.position.y += (8 - mouse.y * 3 - camera.position.y) * .03;
+    camera.position.z += ((camera.aspect < 1.5 ? 17 : 14) - camera.position.z) * .02; // back off on narrow screens
+    camera.lookAt(focus);
+    composer.render();
+  });
+}
+</script>
+</body>
+</html>
