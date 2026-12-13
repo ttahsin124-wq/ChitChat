@@ -28,6 +28,12 @@ and relays it to the page with Server-Sent Events.
 - **Files and pictures:** the 📎 button sends any file up to 2 MB. It travels over TCP in 48 KB base64 pieces (`file_start`, `file_chunk`…, `file_end`), and the server puts the pieces back together. Pictures (PNG, JPEG, GIF, WebP) show inside the chat; other files get a download button.
 - **Private rooms:** give a new room a password to make it private (🔒). Others must type the password once; after that they are members and walk straight in.
 - **Room owners:** whoever makes a room owns it, and can delete any message there, mute someone (they can't send messages there) or kick them back to the lobby (in a private room they then need the password again).
+- **Add people by name:** the owner of a private room (or group) can add someone by name; they get a note and walk in with no password.
+- **Room settings:** the owner can set or change the room's password (the old one stops working; people already in keep access) or delete the room with all its messages.
+- **Group chats:** fill in "people" when making a room (`ana, bob`) to make a group. Only its members see it in their room list or can enter.
+- **Search messages:** "search" finds words in the whole history of the room or private chat on screen; click a result to jump to it.
+- **Pinned message:** pin one message to the top of a room (owner) or private chat (either person); click the 📌 bar to jump to it.
+- **Polls:** 📊 asks a question with 2-6 options. One vote each; click your vote again to take it back. Bars show the results live.
 - **Anti-spam:** each person can send at most 5 messages or files every 5 seconds (a sliding-window rate limit on the server).
 - **Emoji:** react to any message with 👍 ❤️ 😂 😮 😢 🔥 (click again to take it back), or insert emoji from the 🙂 picker.
 - **Log out**, and signing in from a new tab signs the old tab out.
@@ -79,8 +85,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
-| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on) |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names) |
+| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes) |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
