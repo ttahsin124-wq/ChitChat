@@ -7,16 +7,22 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms
 
+Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
+crosses the network in plain text.
+
 Run:  python server.py [host] [port]     (host 0.0.0.0 lets other machines on the LAN join)
 """
 import json
 import re
 import socket
+import ssl
 import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
+HERE = Path(__file__).parent
 DEFAULT_ROOMS = ("lobby", "games", "study")
 ROOM_RE = re.compile(r"[a-z0-9_-]{1,20}")
 MAX_ROOMS = 24
@@ -54,6 +60,8 @@ class Client:
 
 class ChatServer:
     def __init__(self, host="127.0.0.1", port=55555):
+        self.tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        self.tls.load_cert_chain(HERE / "cert.pem", HERE / "key.pem")
         self.sock = socket.create_server((host, port))
         self.sock.settimeout(1)  # lets Ctrl+C through on Windows
         self.port = self.sock.getsockname()[1]
@@ -69,10 +77,17 @@ class ChatServer:
                 continue
             except OSError:  # listening socket closed
                 return
-            conn.settimeout(None)
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
 
-    def handle(self, sock):
+    def handle(self, raw):
+        # TLS handshake runs in this client's thread so a slow or bogus peer can't stall accept()
+        raw.settimeout(10)
+        try:
+            sock = self.tls.wrap_socket(raw, server_side=True)
+        except OSError:  # includes ssl.SSLError: plain-TCP client, bad cert, timeout
+            raw.close()
+            return
+        sock.settimeout(None)
         me = Client(sock)
         lines = sock.makefile("rb")
         try:

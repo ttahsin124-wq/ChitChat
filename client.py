@@ -9,6 +9,7 @@ Run:  python client.py [server_host] [server_port] [web_port]   then open http:/
 import json
 import secrets
 import socket
+import ssl
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +18,10 @@ from urllib.parse import parse_qs, urlparse
 SERVER = (sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1", int(sys.argv[2]) if len(sys.argv) > 2 else 55555)
 WEB_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8000
 PAGE = Path(__file__).with_name("static") / "index.html"
+# Trust only the server's own self-signed cert (pinning). Hostname checking is off because
+# LAN users connect by IP; the pinned cert still proves we're talking to the real server.
+TLS = ssl.create_default_context(cafile=Path(__file__).with_name("cert.pem"))
+TLS.check_hostname = False
 sessions = {}  # session id -> (tcp socket, line reader), one per browser tab
 
 
@@ -74,10 +79,12 @@ class Bridge(BaseHTTPRequestHandler):
     def login(self, body):
         sock = None
         try:
-            sock = socket.create_connection(SERVER, timeout=5)
+            sock = TLS.wrap_socket(socket.create_connection(SERVER, timeout=5))
             sock.sendall((json.dumps({"type": "nick", "name": str(body.get("name", ""))}) + "\n").encode())
             lines = sock.makefile("rb")
             first = json.loads(lines.readline() or b"{}")
+        except ssl.SSLCertVerificationError:
+            return self.reply(502, error("Server's TLS certificate doesn't match cert.pem - copy the server's cert.pem here"))
         except (OSError, ValueError):
             if sock:
                 sock.close()

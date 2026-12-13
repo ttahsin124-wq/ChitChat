@@ -1,15 +1,19 @@
 """Self-check for the room routing. Run: python -m unittest test_server.py"""
 import json
 import socket
+import ssl
 import threading
 import unittest
 
-from server import ChatServer
+from server import HERE, ChatServer
+
+TLS = ssl.create_default_context(cafile=HERE / "cert.pem")
+TLS.check_hostname = False
 
 
 class Peer:
     def __init__(self, port, name):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        self.sock = TLS.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=3))
         self.lines = self.sock.makefile("rb")
         self.send(type="nick", name=name)
 
@@ -52,6 +56,15 @@ class RoomTest(unittest.TestCase):
         dave = Peer(self.server.port, "dave")  # keep a reference so the socket stays open
         dave.until("welcome")
         self.assertEqual(Peer(self.server.port, "DAVE").until("error")["text"], "That name is taken")
+
+    def test_plain_tcp_client_is_dropped(self):
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=3) as plain:
+            plain.sendall(b'{"type":"nick","name":"eve"}\n')
+            try:
+                data = plain.recv(1024)
+            except ConnectionError:
+                data = b""
+            self.assertNotIn(b"welcome", data)  # no chat data without TLS
 
 
 if __name__ == "__main__":
