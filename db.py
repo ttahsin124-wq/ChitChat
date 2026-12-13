@@ -33,6 +33,10 @@ class Database:
                           room TEXT NOT NULL,
                           user TEXT NOT NULL,
                           PRIMARY KEY (room, user))""")  # who may enter a private room without its password
+        self.query("""CREATE TABLE IF NOT EXISTS mutes (
+                          room TEXT NOT NULL,
+                          user TEXT NOT NULL,
+                          PRIMARY KEY (room, user))""")  # people the room's owner has muted there
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
                           room   TEXT NOT NULL,
@@ -180,6 +184,19 @@ class Database:
 
     def is_member(self, room, user):
         return bool(self.query("SELECT 1 FROM members WHERE room = ? AND user = ?", (room, user)))
+
+    def remove_member(self, room, user):
+        self.query("DELETE FROM members WHERE room = ? AND user = ?", (room, user))
+
+    # ---- moderation: a room's owner can mute people there ----
+    def set_muted(self, room, user, muted):
+        if muted:
+            self.query("INSERT OR IGNORE INTO mutes VALUES (?, ?)", (room, user))
+        else:
+            self.query("DELETE FROM mutes WHERE room = ? AND user = ?", (room, user))
+
+    def muted_in(self, room):
+        return [user for (user,) in self.query("SELECT user FROM mutes WHERE room = ? ORDER BY user", (room,))]
 
     def save_message(self, room, sender, text, ts, reply_to=None, file_id=None):
         """Store a message and return its id (used later to edit or delete it)."""

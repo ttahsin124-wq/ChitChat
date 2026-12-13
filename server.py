@@ -19,10 +19,11 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"file_start","name":..,"mime":..,"size":..,"to"?,"reply_to"?}, then
                      {"type":"file_chunk","data":<base64 piece>} ... then {"type":"file_end"}  (share a file)
                      {"type":"file_get","id":..}  (download one; it comes back as file_part pieces)
+                     {"type":"kick","user":..}  /  {"type":"mute","user":..,"on":true|false}  (room owner only)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
-                     | file_part (id, data, last) | locked (room needs its password)
+                     | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -174,6 +175,10 @@ class ChatServer:
                     self.file_end(me)
                 elif msg.get("type") == "file_get":
                     self.file_get(me, as_int(msg.get("id")))
+                elif msg.get("type") == "kick":
+                    self.kick(me, str(msg.get("user", "")))
+                elif msg.get("type") == "mute":
+                    self.mute(me, str(msg.get("user", "")), msg.get("on") is True)
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -265,7 +270,8 @@ class ChatServer:
             old, me.room = me.room, room
             # sent under the lock so no room message can overtake it
             history = [{"type": "msg", "room": room, **m} for m in self.load(room)]
-            me.send(type="joined", room=room, history=history)
+            me.send(type="joined", room=room, history=history, owner=self.db.room_info(room)[0],
+                    muted=self.db.muted_in(room))
         if old:
             self.room_event(old, f"{me.name} left")
         self.room_event(room, f"{me.name} joined")
@@ -289,6 +295,8 @@ class ChatServer:
         text = text.strip()[:500]
         if not text:
             return
+        if me.name in self.db.muted_in(me.room):
+            return me.send(type="error", text=f"The owner of #{me.room} has muted you here")
         reply = self.quote(me.room, reply_to)
         file = self.store_file(upload)
         msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
@@ -415,13 +423,50 @@ class ChatServer:
                 return [c for c in self.clients if c.name.lower() in pair]
             return [c for c in self.clients if c.room == key]
 
-    def own_message(self, me, msg_id):
-        """The room key of message `msg_id` if `me` wrote it; otherwise tell them no and return None."""
+    def own_message(self, me, msg_id, owner_ok=False):
+        """The room key of message `msg_id` if `me` wrote it (or, with owner_ok, if `me` owns the room
+        it was said in); otherwise tell them no and return None."""
         found = self.db.get_message(msg_id) if msg_id else None
-        if not found or found[1] != me.name:
-            me.send(type="error", text="You can only change your own messages")
+        if found and (found[1] == me.name or (owner_ok and self.owns(me, found[0]))):
+            return found[0]
+        me.send(type="error", text="You can only change your own messages")
+        return None
+
+    # ---- moderation: the person who made a room can delete messages there, kick and mute people ----
+    def owns(self, me, room):
+        return bool(room) and not room.startswith("dm:") and self.db.room_info(room)[0] == me.name
+
+    def moderate(self, me, user):
+        """The real spelling of `user` if `me` may moderate them in my current room; otherwise None."""
+        if not self.owns(me, me.room):
+            me.send(type="error", text="Only the room's owner can do that")
             return None
-        return found[0]
+        user = self.db.find_name(user)
+        return user if user and user != me.name else None
+
+    def kick(self, me, user):
+        """Send `user` back to the lobby. In a private room they also need the password again."""
+        room, user = me.room, self.moderate(me, user)
+        if not user:
+            return
+        self.db.remove_member(room, user)
+        with self.lock:
+            targets = [c for c in self.clients if c.name == user and c.room == room]
+        if targets:
+            self.room_event(room, f"{me.name} removed {user} from the room")
+        for c in targets:
+            c.send(type="error", text=f"{me.name} removed you from #{room}")
+            self.join(c, "lobby")
+
+    def mute(self, me, user, on):
+        room, user = me.room, self.moderate(me, user)
+        if not user:
+            return
+        self.db.set_muted(room, user, on)
+        self.room_event(room, f"{me.name} {'muted' if on else 'unmuted'} {user}")
+        muted = self.db.muted_in(room)
+        for c in self.audience(room):
+            c.send(type="muted", room=room, muted=muted)
 
     def edit(self, me, msg_id, text):
         text = text.strip()[:500]
@@ -432,7 +477,7 @@ class ChatServer:
                 c.send(type="edited", id=msg_id, text=text)
 
     def delete(self, me, msg_id):
-        key = self.own_message(me, msg_id)
+        key = self.own_message(me, msg_id, owner_ok=True)  # a room's owner may delete anyone's message there
         if key:
             self.db.delete_message(msg_id)
             for c in self.audience(key):

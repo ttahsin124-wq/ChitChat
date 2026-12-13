@@ -867,6 +867,7 @@
     const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
     const join = (room, password) => room && room !== current && send({ type: 'join', room, password });
     let privateRooms = new Set(); // rooms that need a password (shown with 🔒)
+    let roomOwner = null, muted = new Set(); // the current room's owner, and who they muted
 
     // one form for three jobs: sign in, create account (adds the name field),
     // and reset password (adds the recovery code field; the password box takes the new password)
@@ -941,6 +942,7 @@
         if (password) join(m.room, password);
       } else if (m.type === 'joined') {
         current = m.room;
+        roomOwner = m.owner; muted = new Set(m.muted);
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
       } else if (m.type === 'typing') {
@@ -993,6 +995,10 @@
           if (li) li.remove();
           if (editingId === m.id) stopEdit();
         }
+      } else if (m.type === 'muted' && m.room === current) {
+        muted = new Set(m.muted);
+        document.querySelectorAll('[data-mute]').forEach(t => t.textContent = muted.has(t.dataset.mute) ? 'unmute' : 'mute');
+        drawStatus();
       } else if (m.type === 'file_part') {
         gotFilePart(m);
       } else if (m.type === 'account') {
@@ -1057,9 +1063,18 @@
       if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
       return new Date(ts * 1000).toLocaleDateString();
     }
-    function drawStatus() {
-      const p = dmWith && seen[dmWith];
-      $('status').hidden = !dmWith;
+    function drawStatus() { // private chat: is the other person online; room: who owns it, and am I muted
+      if (!dmWith) {
+        const lines = [];
+        if (roomOwner === me) lines.push('your room: you can delete messages, kick and mute people');
+        else if (roomOwner) lines.push(`owner: ${roomOwner}`);
+        if (muted.has(me)) lines.push('the owner has muted you here');
+        $('status').textContent = lines.join(' · ');
+        $('status').hidden = !lines.length;
+        return;
+      }
+      const p = seen[dmWith];
+      $('status').hidden = false;
       $('status').textContent = !p ? '' : p.online ? '● online' : p.last_seen ? `last seen ${ago(p.last_seen)}` : 'offline';
     }
     setInterval(drawStatus, 30000); // keeps "5 min ago" up to date
@@ -1299,7 +1314,16 @@
       tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text')?.textContent ?? m.text })),
         tool('react', () => palette.hidden = !palette.hidden));
       if (m.from === me && !m.file) tools.append(tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)));
-      if (m.from === me) tools.append(tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
+      const iOwnRoom = m.type === 'msg' && roomOwner === me; // owners moderate their room
+      if (m.from === me || iOwnRoom) {
+        tools.append(tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
+      }
+      if (iOwnRoom && m.from !== me) {
+        const muteTool = tool(muted.has(m.from) ? 'unmute' : 'mute', () => send({ type: 'mute', user: m.from, on: !muted.has(m.from) }));
+        muteTool.dataset.mute = m.from; // lets the label follow mute changes
+        tools.append(muteTool,
+          tool('kick', () => confirm(`Remove ${m.from} from #${current}?`) && send({ type: 'kick', user: m.from })));
+      }
       li.append(tools);
       if (m.reply) { // the message this one answers; click to jump to it
         const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);

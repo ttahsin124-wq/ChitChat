@@ -189,6 +189,33 @@ class ChatTest(unittest.TestCase):
         cal.send(type="join", room="secret")  # a member now: no password needed
         cal.until("joined", room="secret")
 
+    def test_room_owner_can_moderate(self):
+        dee, eli = self.peer("dee"), self.peer("eli")
+        dee.until("joined")
+        eli.until("joined")
+        dee.send(type="join", room="dees-room")
+        self.assertEqual(dee.until("joined", room="dees-room")["owner"], "dee")
+        eli.send(type="join", room="dees-room")
+        eli.until("joined", room="dees-room")
+        eli.send(type="kick", user="dee")  # not the owner
+        self.assertEqual(eli.until("error")["text"], "Only the room's owner can do that")
+
+        eli.send(type="msg", text="spam spam")
+        spam = dee.until("msg", text="spam spam")
+        dee.send(type="delete", id=spam["id"])  # the owner deletes someone else's message
+        self.assertEqual(eli.until("deleted")["id"], spam["id"])
+
+        dee.send(type="mute", user="eli", on=True)
+        self.assertEqual(eli.until("muted")["muted"], ["eli"])
+        eli.send(type="msg", text="can I talk?")
+        self.assertEqual(eli.until("error")["text"], "The owner of #dees-room has muted you here")
+        dee.send(type="mute", user="eli", on=False)
+        self.assertEqual(eli.until("muted")["muted"], [])
+
+        dee.send(type="kick", user="eli")
+        self.assertEqual(eli.until("error")["text"], "dee removed you from #dees-room")
+        eli.until("joined", room="lobby")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")
