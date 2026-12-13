@@ -177,6 +177,24 @@
       gap: 14px
     }
 
+    #voiceBtn.rec {
+      animation: blink 1s infinite
+    }
+
+    @keyframes blink {
+      50% {
+        opacity: .3
+      }
+    }
+
+    .voice {
+      display: block;
+      margin-top: 6px;
+      height: 36px;
+      max-width: 100%
+    }
+
+
     .typing {
       color: var(--muted);
       font-size: 11px;
@@ -1008,6 +1026,7 @@
           <button type="button" id="fileBtn" aria-label="Send a file or picture (up to 2 MB)">📎</button>
           <input type="file" id="fileInput" hidden>
           <button type="button" id="pollBtn" aria-label="Start a poll">📊</button>
+          <button type="button" id="voiceBtn" aria-label="Record a voice message">🎤</button>
         </form>
       </div>
     </section>
@@ -1368,11 +1387,14 @@
     // ---- files: sent to the server in 48 KB base64 pieces, and fetched back the same way ----
     const MAX_FILE = 2 * 1024 * 1024, CHUNK = 48000; // must match the server
     const IMAGE = /^image\/(png|jpeg|gif|webp)$/; // shown inside the chat; anything else is a download
+    const AUDIO = /^audio\/(webm|ogg|mp4|mpeg|wav)$/; // voice messages: played inside the chat
     $('fileBtn').onclick = () => $('fileInput').click();
-    $('fileInput').onchange = async () => {
+    $('fileInput').onchange = () => {
       const file = $('fileInput').files[0];
       $('fileInput').value = ''; // so picking the same file again still works
-      if (!file) return;
+      if (file) sendFile(file);
+    };
+    async function sendFile(file) {
       if (file.size > MAX_FILE || !file.size) return note('Files can be up to 2 MB', true);
       const data = await new Promise((done, fail) => { // the file as base64 text
         const reader = new FileReader();
@@ -1390,12 +1412,40 @@
       }
       await send({ type: 'file_end' });
       bar.hidden = true;
+    }
+
+    // ---- voice messages: 🎤 starts recording, click again to stop and send (at most 60 seconds) ----
+    let recorder = null;
+    $('voiceBtn').onclick = async () => {
+      if (recorder) return recorder.stop();
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        return note('No microphone: allow it for this page in the browser', true);
+      }
+      const parts = [], rec = recorder = new MediaRecorder(stream);
+      rec.ondataavailable = e => parts.push(e.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach(t => t.stop()); // turns the browser's mic light off
+        recorder = null;
+        $('voiceBtn').classList.remove('rec');
+        $('voiceBtn').textContent = '🎤';
+        $('voiceBtn').setAttribute('aria-label', 'Record a voice message');
+        const type = rec.mimeType.split(';')[0] || 'audio/webm';
+        sendFile(new File(parts, `voice-${new Date().toTimeString().slice(0, 8).replaceAll(':', '')}.${type.split('/')[1]}`, { type }));
+      };
+      rec.start();
+      $('voiceBtn').classList.add('rec');
+      $('voiceBtn').textContent = '⏹';
+      $('voiceBtn').setAttribute('aria-label', 'Stop recording and send');
+      setTimeout(() => rec.state === 'recording' && rec.stop(), 60000);
     };
 
     const downloads = new Map(); // file id -> { parts, type, promise of a Blob }
     function getFile(f) {
       if (!downloads.has(f.id)) {
-        const d = { parts: [], type: IMAGE.test(f.mime) ? f.mime : 'application/octet-stream' };
+        const d = { parts: [], type: IMAGE.test(f.mime) || AUDIO.test(f.mime) ? f.mime : 'application/octet-stream' };
         d.promise = new Promise(done => d.done = done);
         downloads.set(f.id, d);
         send({ type: 'file_get', id: f.id });
@@ -1414,6 +1464,14 @@
         img.alt = f.name;
         getFile(f).then(blob => img.src = URL.createObjectURL(blob));
         return li.append(img);
+      }
+      if (AUDIO.test(f.mime)) {
+        const audio = el('audio', 'voice');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.setAttribute('aria-label', `Voice message ${f.name}`);
+        getFile(f).then(blob => audio.src = URL.createObjectURL(blob));
+        return li.append(audio);
       }
       const link = el('button', 'filelink', `📎 ${f.name} (${Math.ceil(f.size / 1024)} KB)`);
       link.type = 'button';
