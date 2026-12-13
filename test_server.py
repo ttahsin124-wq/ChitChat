@@ -78,6 +78,17 @@ class ChatTest(unittest.TestCase):
         got = carl.until("msg")
         self.assertEqual((got["room"], got["text"]), ("games", "games only"))  # lobby msg never reached carl
 
+    def test_history_survives_restart(self):
+        db_path = Path(self.tmp.name) / "restart.db"
+        first = start_server(db_path)
+        ana = Peer(first.port, "ana")
+        ana.until("joined", room="lobby")
+        ana.send(type="msg", text="still here?")
+        ana.until("msg", text="still here?")
+        again = start_server(db_path)  # a fresh server reading the same database file
+        history = Peer(again.port, "ana", register=False).until("joined", room="lobby")["history"]
+        self.assertEqual([m["text"] for m in history], ["still here?"])
+
     def test_plain_tcp_client_is_dropped(self):
         with socket.create_connection(("127.0.0.1", self.server.port), timeout=3) as plain:
             plain.sendall(b'{"type":"login","email":"a@b.cd","password":"x"}\n')

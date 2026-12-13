@@ -20,7 +20,6 @@ import ssl
 import sys
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 from db import Database
@@ -74,7 +73,9 @@ class ChatServer:
         self.port = self.sock.getsockname()[1]
         self.lock = threading.Lock()
         self.clients = set()
-        self.history = {room: deque(maxlen=50) for room in DEFAULT_ROOMS}
+        for room in DEFAULT_ROOMS:
+            self.db.add_room(room)
+        self.rooms = self.db.room_names()  # every room ever created, kept across restarts
 
     def serve_forever(self):
         while True:
@@ -160,11 +161,16 @@ class ChatServer:
         with self.lock:
             if room == me.room:
                 return
-            if room not in self.history and len(self.history) >= MAX_ROOMS:
-                return me.send(type="error", text="Room limit reached")
+            if room not in self.rooms:
+                if len(self.rooms) >= MAX_ROOMS:
+                    return me.send(type="error", text="Room limit reached")
+                self.rooms.append(room)
+                self.db.add_room(room)
             old, me.room = me.room, room
             # sent under the lock so no room message can overtake it
-            me.send(type="joined", room=room, history=list(self.history.setdefault(room, deque(maxlen=50))))
+            history = [{"type": "msg", "room": room, "from": sender, "text": text, "ts": ts}
+                       for sender, text, ts in self.db.recent_messages(room)]
+            me.send(type="joined", room=room, history=history)
         if old:
             self.room_event(old, f"{me.name} left")
         self.room_event(room, f"{me.name} joined")
@@ -176,7 +182,7 @@ class ChatServer:
             return
         msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time()}
         with self.lock:
-            self.history[me.room].append(msg)
+            self.db.save_message(me.room, me.name, text, msg["ts"])
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
@@ -190,7 +196,7 @@ class ChatServer:
 
     def broadcast_rooms(self):
         with self.lock:
-            counts = {room: 0 for room in self.history}
+            counts = {room: 0 for room in self.rooms}
             for c in self.clients:
                 if c.room:
                     counts[c.room] += 1

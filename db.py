@@ -1,4 +1,4 @@
-"""ChitChat storage: user accounts in one SQLite file (Python's built-in sqlite3).
+"""ChitChat storage: accounts, rooms and messages in one SQLite file (Python's built-in sqlite3).
 
 Passwords are never stored. We store a random salt and a PBKDF2 hash of password + salt;
 at login we hash what the user typed the same way and compare.
@@ -21,6 +21,14 @@ class Database:
                           salt    BLOB NOT NULL,
                           pw_hash BLOB NOT NULL,
                           created REAL NOT NULL)""")
+        self.query("CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY)")
+        self.query("""CREATE TABLE IF NOT EXISTS messages (
+                          id     INTEGER PRIMARY KEY,
+                          room   TEXT NOT NULL,
+                          sender TEXT NOT NULL,
+                          text   TEXT NOT NULL,
+                          ts     REAL NOT NULL)""")
+        self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
 
     def query(self, sql, args=()):
         with self.lock, self.conn:  # "with conn" saves the change (or undoes it if something fails)
@@ -50,3 +58,18 @@ class Database:
             return None
         name, salt, pw_hash = rows[0]
         return name if hmac.compare_digest(self.hash_password(password, salt), pw_hash) else None
+
+    # ---- rooms and messages ----
+    def add_room(self, name):
+        self.query("INSERT OR IGNORE INTO rooms VALUES (?)", (name,))
+
+    def room_names(self):
+        return [name for (name,) in self.query("SELECT name FROM rooms ORDER BY rowid")]
+
+    def save_message(self, room, sender, text, ts):
+        self.query("INSERT INTO messages (room, sender, text, ts) VALUES (?, ?, ?, ?)", (room, sender, text, ts))
+
+    def recent_messages(self, room, limit=50):
+        """The last `limit` messages of a room, oldest first, as (sender, text, ts)."""
+        rows = self.query("SELECT sender, text, ts FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
+        return rows[::-1]
