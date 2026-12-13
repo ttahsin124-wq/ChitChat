@@ -27,7 +27,12 @@ class Database:
                           room   TEXT NOT NULL,
                           sender TEXT NOT NULL,
                           text   TEXT NOT NULL,
-                          ts     REAL NOT NULL)""")
+                          ts     REAL NOT NULL,
+                          edited INTEGER NOT NULL DEFAULT 0)""")
+        try:  # databases made before editing existed lack the column
+            self.query("ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # already there
         self.query("CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room, id)")  # fast "latest in room"
 
     def query(self, sql, args=()):
@@ -72,9 +77,24 @@ class Database:
         return [name for (name,) in self.query("SELECT name FROM rooms ORDER BY rowid")]
 
     def save_message(self, room, sender, text, ts):
-        self.query("INSERT INTO messages (room, sender, text, ts) VALUES (?, ?, ?, ?)", (room, sender, text, ts))
+        """Store a message and return its id (used later to edit or delete it)."""
+        with self.lock, self.conn:
+            return self.conn.execute("INSERT INTO messages (room, sender, text, ts) VALUES (?, ?, ?, ?)",
+                                     (room, sender, text, ts)).lastrowid
 
     def recent_messages(self, room, limit=50):
-        """The last `limit` messages of a room, oldest first, as (sender, text, ts)."""
-        rows = self.query("SELECT sender, text, ts FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
+        """The last `limit` messages of a room, oldest first, as (id, sender, text, ts, edited)."""
+        rows = self.query("SELECT id, sender, text, ts, edited FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?",
+                          (room, limit))
         return rows[::-1]
+
+    def get_message(self, msg_id):
+        """(room, sender) of a message, or None if it doesn't exist."""
+        rows = self.query("SELECT room, sender FROM messages WHERE id = ?", (msg_id,))
+        return rows[0] if rows else None
+
+    def edit_message(self, msg_id, text):
+        self.query("UPDATE messages SET text = ?, edited = 1 WHERE id = ?", (text, msg_id))
+
+    def delete_message(self, msg_id):
+        self.query("DELETE FROM messages WHERE id = ?", (msg_id,))

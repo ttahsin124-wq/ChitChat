@@ -8,7 +8,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"join","room":..}  /  {"type":"msg","text":..}
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
                      {"type":"typing"}  or  {"type":"typing","to":..}
-  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing
+                     {"type":"edit","id":..,"text":..}  /  {"type":"delete","id":..}  (own messages only)
+  server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -48,6 +49,11 @@ def read(lines):
     except ValueError:
         return {}
     return msg if isinstance(msg, dict) else {}
+
+
+def as_int(value):
+    """A message id from the client, or None if it isn't a whole number."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def dm_key(a, b):
@@ -125,6 +131,10 @@ class ChatServer:
                     self.open_dm(me, str(msg.get("with", "")))
                 elif msg.get("type") == "typing":
                     self.typing(me, str(msg["to"]) if msg.get("to") else None)
+                elif msg.get("type") == "edit":
+                    self.edit(me, as_int(msg.get("id")), str(msg.get("text", "")))
+                elif msg.get("type") == "delete":
+                    self.delete(me, as_int(msg.get("id")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -181,8 +191,7 @@ class ChatServer:
                 self.db.add_room(room)
             old, me.room = me.room, room
             # sent under the lock so no room message can overtake it
-            history = [{"type": "msg", "room": room, "from": sender, "text": text, "ts": ts}
-                       for sender, text, ts in self.db.recent_messages(room)]
+            history = [{"type": "msg", "room": room, **m} for m in self.load(room)]
             me.send(type="joined", room=room, history=history)
         if old:
             self.room_event(old, f"{me.name} left")
@@ -193,9 +202,9 @@ class ChatServer:
         text = text.strip()[:500]
         if not text:
             return
-        msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time()}
+        msg = {"type": "msg", "room": me.room, "from": me.name, "text": text, "ts": time.time(), "edited": False}
         with self.lock:
-            self.db.save_message(me.room, me.name, text, msg["ts"])
+            msg["id"] = self.db.save_message(me.room, me.name, text, msg["ts"])
             members = [c for c in self.clients if c.room == me.room]
         for c in members:
             c.send(**msg)
@@ -207,9 +216,9 @@ class ChatServer:
             return me.send(type="error", text="No such user")
         if not text or to == me.name:
             return
-        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time()}
+        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False}
         with self.lock:
-            self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
+            msg["id"] = self.db.save_message(dm_key(me.name, to), me.name, text, msg["ts"])
             both = [c for c in self.clients if c.name in (me.name, to)]
         for c in both:
             c.send(**msg)
@@ -219,9 +228,45 @@ class ChatServer:
         other = self.db.find_name(other)
         if not other:
             return me.send(type="error", text="No such user")
-        history = [{"type": "dm", "from": sender, "to": other if sender == me.name else me.name, "text": text, "ts": ts}
-                   for sender, text, ts in self.db.recent_messages(dm_key(me.name, other))]
+        history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m}
+                   for m in self.load(dm_key(me.name, other))]
         me.send(type="dm_history", **{"with": other, "messages": history})
+
+    def load(self, key):
+        """The saved messages of a room (or private chat) as dicts ready to send."""
+        return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited)}
+                for i, sender, text, ts, edited in self.db.recent_messages(key)]
+
+    def audience(self, key):
+        """Who sees a message: everyone in its room, or the two people of a private chat."""
+        with self.lock:
+            if key.startswith("dm:"):
+                pair = key[3:].split("|")
+                return [c for c in self.clients if c.name.lower() in pair]
+            return [c for c in self.clients if c.room == key]
+
+    def own_message(self, me, msg_id):
+        """The room key of message `msg_id` if `me` wrote it; otherwise tell them no and return None."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or found[1] != me.name:
+            me.send(type="error", text="You can only change your own messages")
+            return None
+        return found[0]
+
+    def edit(self, me, msg_id, text):
+        text = text.strip()[:500]
+        key = self.own_message(me, msg_id)
+        if key and text:
+            self.db.edit_message(msg_id, text)
+            for c in self.audience(key):
+                c.send(type="edited", id=msg_id, text=text)
+
+    def delete(self, me, msg_id):
+        key = self.own_message(me, msg_id)
+        if key:
+            self.db.delete_message(msg_id)
+            for c in self.audience(key):
+                c.send(type="deleted", id=msg_id)
 
     def typing(self, me, to):
         """Tell others that `me` is typing: everyone in my room, or one person in a private chat."""

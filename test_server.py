@@ -107,6 +107,30 @@ class ChatTest(unittest.TestCase):
         jon.send(type="typing", to="ida")
         self.assertIsNone(ida.until("typing")["room"])  # room None = typing in a private chat
 
+    def test_edit_and_delete_own_messages_only(self):
+        kim, lee = self.peer("kim"), self.peer("lee")
+        kim.until("joined")
+        lee.until("joined")
+        kim.send(type="msg", text="typo here")
+        msg_id = lee.until("msg", text="typo here")["id"]
+
+        lee.send(type="edit", id=msg_id, text="hacked")  # not lee's message
+        self.assertEqual(lee.until("error")["text"], "You can only change your own messages")
+
+        kim.send(type="edit", id=msg_id, text="fixed")
+        self.assertEqual(lee.until("edited", id=msg_id)["text"], "fixed")
+        lee.send(type="join", room="study")  # rejoining shows the saved, edited text
+        lee.send(type="join", room="lobby")
+        saved = [m for m in lee.until("joined", room="lobby")["history"] if m["id"] == msg_id][0]
+        self.assertEqual((saved["text"], saved["edited"]), ("fixed", True))
+
+        kim.send(type="delete", id=msg_id)
+        lee.until("deleted", id=msg_id)
+        kim.send(type="join", room="study")
+        kim.send(type="join", room="lobby")
+        history = kim.until("joined", room="lobby")["history"]
+        self.assertNotIn(msg_id, [m["id"] for m in history])
+
     def test_history_survives_restart(self):
         db_path = Path(self.tmp.name) / "restart.db"
         first = start_server(db_path)
