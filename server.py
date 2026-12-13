@@ -14,8 +14,10 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"search","q":..}  (find people by name)
                      {"type":"react","id":..,"emoji":..}  (toggle an emoji reaction)
                      {"type":"read","with":..}  (I've read that person's private messages)
+                     {"type":"change_password","old":..,"new":..}  /  {"type":"new_code","password":..}
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
+                     | account (ok, text, maybe a new recovery code: answers change_password / new_code)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -70,7 +72,7 @@ def dm_key(a, b):
 
 class Client:
     def __init__(self, sock):
-        self.sock, self.name, self.room = sock, None, None
+        self.sock, self.name, self.email, self.room = sock, None, None, None
         self.replaced = False  # True when the same account signed in again somewhere else
         self._wlock = threading.Lock()  # stops two threads interleaving bytes of different messages
 
@@ -124,6 +126,7 @@ class ChatServer:
                 time.sleep(1)  # slows down anyone guessing passwords
                 me.send(type="error", text=problem)
                 return
+            me.email = email
             self.sign_in(me, name)
             # recovery_code is shown once: for a new account, an older one without a code, or after a reset
             me.send(type="welcome", name=name, recovery_code=self.db.new_recovery_code(email))
@@ -150,6 +153,10 @@ class ChatServer:
                     self.react(me, as_int(msg.get("id")), str(msg.get("emoji", "")))
                 elif msg.get("type") == "read":
                     self.mark_read(me, str(msg.get("with", "")))
+                elif msg.get("type") == "change_password":
+                    self.change_password(me, str(msg.get("old", "")), str(msg.get("new", "")))
+                elif msg.get("type") == "new_code":
+                    self.new_code(me, str(msg.get("password", "")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -197,6 +204,26 @@ class ChatServer:
                 old.sock.shutdown(socket.SHUT_RDWR)  # its own thread sees the close and cleans up
             except OSError:
                 pass
+
+    # ---- account settings: both need the current password, so a borrowed open laptop can't take over ----
+    def password_ok(self, me, password):
+        if self.db.check_login(me.email, password):
+            return True
+        time.sleep(1)  # slows down guessing
+        me.send(type="account", ok=False, text="Your current password is wrong")
+        return False
+
+    def change_password(self, me, old, new):
+        if not 8 <= len(new) <= 128:
+            return me.send(type="account", ok=False, text="New password must be 8-128 characters")
+        if self.password_ok(me, old):
+            self.db.set_password(me.email, new)
+            me.send(type="account", ok=True, text="Password changed")
+
+    def new_code(self, me, password):
+        if self.password_ok(me, password):
+            me.send(type="account", ok=True, text="New recovery code made; the old one no longer works",
+                    code=self.db.replace_recovery_code(me.email))
 
     def join(self, me, room):
         room = room.strip().lower()

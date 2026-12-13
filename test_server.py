@@ -119,6 +119,20 @@ class ChatTest(unittest.TestCase):
         vic.send(type="msg", text="quoting a private message", reply_to=secret["id"])
         self.assertIsNone(wes.until("msg", text="quoting a private message")["reply"])  # not in this room: no quote
 
+    def test_change_password_and_new_recovery_code(self):
+        xia = self.peer("xia")
+        first_code = xia.until("welcome")["recovery_code"]
+        xia.send(type="change_password", old="wrong-pass", new="another-pass")
+        self.assertEqual(xia.until("account"), {"type": "account", "ok": False, "text": "Your current password is wrong"})
+        xia.send(type="change_password", old=PASSWORD, new="another-pass")
+        self.assertTrue(xia.until("account")["ok"])
+        xia.send(type="new_code", password="another-pass")
+        new_code = xia.until("account")["code"]
+        self.assertNotEqual(new_code, first_code)
+        old = self.peer("xia", kind="reset", code=first_code, password="third-pass-1")
+        self.assertEqual(old.until("error")["text"], "Wrong email or recovery code")  # old code was replaced
+        self.peer("xia", register=False, password="another-pass").until("welcome", name="xia")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

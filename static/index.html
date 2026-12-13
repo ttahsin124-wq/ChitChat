@@ -446,8 +446,20 @@
       text-transform: none
     }
 
-    #forgotBtn {
+    #forgotBtn,
+    #logoutBtn,
+    #newCodeBtn {
       margin-left: 14px
+    }
+
+    #accountMsg {
+      min-height: 1.35em;
+      margin-top: 1em;
+      text-transform: none
+    }
+
+    #accountMsg.err {
+      color: #ff8fa3
     }
 
     .code {
@@ -747,10 +759,29 @@
         <p class="code" id="codeText"></p>
         <button type="button" class="action" id="codeDone">I saved it -&gt;</button>
       </div>
+      <div id="accountView" hidden>
+        <div class="head">
+          <h2 class="blend">[account]</h2>
+          <button type="button" class="link" id="accountBack">back to chat</button>
+        </div>
+        <p>Change your password, or get a new recovery code if you lost the old one. Both need your current password.</p>
+        <form id="accountForm">
+          <label class="prompt"><span>*</span><input id="curPass" type="password" maxlength="128"
+              placeholder="current password" aria-label="Current password" autocomplete="current-password" required></label>
+          <label class="prompt"><span>*</span><input id="newPass" type="password" maxlength="128"
+              placeholder="new password" aria-label="New password" autocomplete="new-password" required></label>
+          <button class="action">change password -&gt;</button>
+          <button type="button" class="action" id="newCodeBtn">new recovery code -&gt;</button>
+        </form>
+        <p id="accountMsg" role="status"></p>
+      </div>
       <div id="chatView" hidden>
         <div class="head">
           <h2 class="blend" id="roomName">[#lobby]</h2>
-          <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
+          <span>
+            <button type="button" class="link" id="accountBtn">account</button>
+            <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
+          </span>
         </div>
         <p id="status" class="typing" hidden></p>
         <ol id="messages" aria-live="polite"></ol>
@@ -916,6 +947,8 @@
           if (li) li.remove();
           if (editingId === m.id) stopEdit();
         }
+      } else if (m.type === 'account') {
+        accountAnswer(m);
       } else if (m.type === 'error') {
         note(m.text, true);
       }
@@ -1020,6 +1053,36 @@
       $('replyBar').hidden = true;
     }
     $('cancelReply').onclick = stopReply;
+
+    // ---- account page: change password, or replace a lost recovery code ----
+    function showAccount(open) {
+      $('accountView').hidden = !open;
+      $('chatView').hidden = open;
+      $('accountMsg').textContent = '';
+      $('curPass').value = $('newPass').value = '';
+      if (open) $('curPass').focus();
+    }
+    $('accountBtn').onclick = () => showAccount(true);
+    $('accountBack').onclick = () => showAccount(false);
+    $('accountForm').onsubmit = e => {
+      e.preventDefault();
+      send({ type: 'change_password', old: $('curPass').value, new: $('newPass').value });
+      $('curPass').value = $('newPass').value = '';
+    };
+    $('newCodeBtn').onclick = () => {
+      if (!$('curPass').reportValidity()) return; // only the current password is needed here
+      send({ type: 'new_code', password: $('curPass').value });
+      $('curPass').value = $('newPass').value = '';
+    };
+    function accountAnswer(m) {
+      $('accountMsg').textContent = m.text;
+      $('accountMsg').className = m.ok ? '' : 'err';
+      if (m.code) { // show the new code the same way as at sign-up
+        $('accountView').hidden = true;
+        $('codeText').textContent = m.code;
+        $('codeView').hidden = false;
+      }
+    }
 
     $('logoutBtn').onclick = async () => {
       await post('/logout?sid=' + sid, {}).catch(() => { }); // closes our TCP connection; the room sees "left"

@@ -100,6 +100,11 @@ class Database:
                                      (self.hash_code(code), email)).rowcount
         return code if made else None
 
+    def replace_recovery_code(self, email):
+        """Throw the old recovery code away and make a new one (for someone who lost theirs)."""
+        self.query("UPDATE users SET recovery = NULL WHERE email = ?", (email,))
+        return self.new_recovery_code(email)
+
     def reset_with_code(self, email, code, password):
         """Right recovery code: set the new password and use the code up. Returns the account's name, or None."""
         salt = os.urandom(16)
