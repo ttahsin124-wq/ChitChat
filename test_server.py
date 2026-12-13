@@ -273,6 +273,24 @@ class ChatTest(unittest.TestCase):
         jay.send(type="join", room="jays-room")  # the name is free again, with no old messages
         self.assertEqual(jay.until("joined", room="jays-room")["history"], [])
 
+    def test_find_messages_in_this_chat_only(self):
+        lou, max_ = self.peer("lou"), self.peer("max")
+        lou.until("joined")
+        max_.until("joined")
+        lou.send(type="join", room="find-room")
+        lou.until("joined", room="find-room")
+        lou.send(type="msg", text="The Meeting is at 5")
+        lou.until("msg", text="The Meeting is at 5")
+        lou.send(type="dm", to="max", text="secret meeting plans")
+        lou.until("dm", text="secret meeting plans")
+
+        lou.send(type="find", q="meeting")  # in my room: only the room's message
+        self.assertEqual([r["text"] for r in lou.until("found")["results"]], ["The Meeting is at 5"])
+        max_.send(type="find", q="meeting", **{"with": "lou"})  # in max's private chat with lou
+        self.assertEqual([r["text"] for r in max_.until("found")["results"]], ["secret meeting plans"])
+        max_.send(type="find", q="xyz-not-there")
+        self.assertEqual(max_.until("found")["results"], [])
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

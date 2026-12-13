@@ -217,6 +217,11 @@
       color: var(--text)
     }
 
+    #messages li.flash {
+      background: rgba(170, 136, 255, .15);
+      transition: background .4s
+    }
+
     .tick {
       color: var(--muted);
       margin-left: 6px;
@@ -495,8 +500,33 @@
       text-transform: none
     }
 
+    #foundList {
+      list-style: none;
+      max-height: 160px;
+      overflow-y: auto;
+      margin-bottom: 8px
+    }
+
+    #foundList button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      text-transform: none;
+      padding: 4px 0;
+      color: var(--muted);
+      font-size: 11px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis
+    }
+
+    #foundList button:hover {
+      color: var(--accent)
+    }
+
     #forgotBtn,
     #logoutBtn,
+    #accountBtn,
     #roomDeleteBtn {
       margin-left: 14px
     }
@@ -839,11 +869,17 @@
         <div class="head">
           <h2 class="blend" id="roomName">[#lobby]</h2>
           <span>
+            <button type="button" class="link" id="findBtn" aria-expanded="false">search</button>
             <button type="button" class="link" id="accountBtn">account</button>
             <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
           </span>
         </div>
         <p id="status" class="typing" hidden></p>
+        <div id="findBar" hidden>
+          <form id="findMsgForm" class="prompt" role="search"><span>⌕</span><input id="findMsgInput" maxlength="50"
+              placeholder="search this chat" aria-label="Search messages in this chat" autocomplete="off"></form>
+          <ol id="foundList" aria-live="polite"></ol>
+        </div>
         <div id="ownerBar" hidden><!-- tools for the owner of the room on screen -->
           <form id="inviteForm" class="prompt"><span>+</span><input id="inviteInput" maxlength="16"
               placeholder="add someone by name" aria-label="Add someone to this private room by name" autocomplete="off">
@@ -971,6 +1007,8 @@
     function handle(m) {
       if (m.type === 'rooms') {
         rooms = m.rooms; privateRooms = new Set(m.private); renderRooms(); drawStatus();
+      } else if (m.type === 'found') {
+        showFound(m);
       } else if (m.type === 'invited') {
         note(`${m.by} added you to #${m.room}: click it in the room list to go in`);
       } else if (m.type === 'locked') { // a private room: ask for its password and try again
@@ -1240,6 +1278,48 @@
     }
     $('cancelReply').onclick = stopReply;
 
+    // ---- search messages in the chat on screen (the server searches all of it, not just what's loaded) ----
+    let findTimer;
+    function closeFind() {
+      $('findBar').hidden = true;
+      $('findBtn').setAttribute('aria-expanded', 'false');
+      $('findMsgInput').value = '';
+      $('foundList').replaceChildren();
+    }
+    $('findBtn').onclick = () => {
+      if (!$('findBar').hidden) return closeFind();
+      $('findBar').hidden = false;
+      $('findBtn').setAttribute('aria-expanded', 'true');
+      $('findMsgInput').focus();
+    };
+    $('findMsgForm').onsubmit = e => e.preventDefault();
+    $('findMsgInput').addEventListener('input', () => {
+      clearTimeout(findTimer);
+      const q = $('findMsgInput').value.trim();
+      if (!q) return $('foundList').replaceChildren();
+      findTimer = setTimeout(() => send({ type: 'find', q, with: dmWith }), 250); // ask once typing pauses
+    });
+    $('findMsgInput').addEventListener('keydown', e => { if (e.key === 'Escape') closeFind(); });
+    function showFound(m) {
+      if (m.q !== $('findMsgInput').value.trim()) return; // an older answer arrived after newer typing
+      if (!m.results.length) return $('foundList').replaceChildren(el('li', 'hint', 'nothing found'));
+      $('foundList').replaceChildren(...m.results.map(r => {
+        const when = new Date(r.ts * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+        const item = el('button', '', `${r.from} · ${when} — ${r.text}`);
+        item.type = 'button';
+        item.onclick = () => {
+          const li = document.querySelector(`#messages li[data-id="${r.id}"]`);
+          if (!li) return note('That message is older than the 50 shown here');
+          li.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+          li.classList.add('flash');
+          setTimeout(() => li.classList.remove('flash'), 1500);
+        };
+        const row = el('li');
+        row.append(item);
+        return row;
+      }));
+    }
+
     // ---- room owner tools ----
     $('inviteForm').onsubmit = e => {
       e.preventDefault();
@@ -1316,7 +1396,7 @@
     });
 
     function showRoom() {
-      clearTyping(); stopEdit(); stopReply();
+      clearTyping(); stopEdit(); stopReply(); closeFind();
       dmWith = null;
       drawStatus();
       $('roomName').textContent = `[#${current}]`;
@@ -1327,7 +1407,7 @@
       $('msgInput').focus();
     }
     function openDm(name) {
-      clearTyping(); stopEdit(); stopReply();
+      clearTyping(); stopEdit(); stopReply(); closeFind();
       dmWith = name;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;

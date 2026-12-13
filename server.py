@@ -22,11 +22,12 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"kick","user":..}  /  {"type":"mute","user":..,"on":true|false}  (room owner only)
                      {"type":"invite","user":..}  (room owner adds someone to a private room)
                      {"type":"room_password","password":..}  /  {"type":"room_delete"}  (room owner only)
+                     {"type":"find","q":..,"with"?}  (search messages in my room, or my private chat with someone)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
-                     | invited (room, by)
+                     | invited (room, by) | found (q, results)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -204,6 +205,8 @@ class ChatServer:
                     self.room_password(me, str(msg.get("password", "")))
                 elif msg.get("type") == "room_delete":
                     self.delete_room(me)
+                elif msg.get("type") == "find":
+                    self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -567,6 +570,15 @@ class ChatServer:
         q = q.strip()[:16]
         found = [name for name in self.db.search_users(q) if name != me.name] if q else []
         me.send(type="search_results", q=q, users=[{"name": n, **self.presence(n)} for n in found])
+
+    def find(self, me, q, other):
+        """Search what was said in my room, or in my private chat with `other`."""
+        q = q.strip()[:50]
+        other = other and self.db.find_name(other)
+        key = dm_key(me.name, other) if other else me.room
+        rows = self.db.search_messages(key, q) if q and key and self.can_see(me, key) else []
+        me.send(type="found", q=q, results=[{"id": i, "from": sender, "text": text[:120], "ts": ts}
+                                            for i, sender, text, ts in rows])
 
     def presence(self, name):
         """Is this person online now, and if not, when were they last seen?"""

@@ -227,6 +227,11 @@ class Database:
                           "WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
         return rows[::-1]
 
+    def search_messages(self, room, text, limit=20):
+        """The newest messages in `room` containing `text` (any case), as (id, sender, text, ts)."""
+        return self.query("SELECT id, sender, text, ts FROM messages WHERE room = ? AND instr(lower(text), lower(?)) > 0 "
+                          "ORDER BY id DESC LIMIT ?", (room, text, limit))
+
     def mark_read(self, room, reader):
         """`reader` has seen everyone else's messages in this private chat. Returns how many were new."""
         with self.lock, self.conn:
