@@ -876,6 +876,7 @@
       e.preventDefault();
       $('loginError').textContent = '';
       $('authSubmit').disabled = true;
+      audio ??= new AudioContext(); // made during this click, so the ding is allowed later
       let code;
       try {
         ({ sid, name: me, recovery_code: code } = await post('/login', {
@@ -916,6 +917,7 @@
         roomLog.push(m);
         if (!dmWith) addMsg(m);
         if (m.from !== me) fx.burst(.5);
+        notify(m);
       } else if (m.type === 'system' && m.room === current) {
         roomLog.push({ note: m.text });
         if (!dmWith) note(m.text);
@@ -928,6 +930,7 @@
           if (m.from !== me && !document.hidden) send({ type: 'read', with: other }); // I'm looking at it right now
         } else { unread.add(other); renderUsers(); }
         if (m.from !== me) fx.burst(.5);
+        notify(m);
       } else if (m.type === 'dm_history' && m.with === dmWith) {
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
@@ -981,6 +984,30 @@
         chip.onclick = () => { $('findInput').value = ''; $('results').replaceChildren(); openDm(u.name); };
         return chip;
       }));
+    }
+
+    // ---- notifications: "(3) ChitChat" in the tab title while you're away, and a soft ding ----
+    const TITLE = document.title;
+    let away = 0, audio = null; // audio is made at sign-in: browsers only allow sound after a click
+    function notify(m) {
+      if (m.from === me) return;
+      if (document.hidden) document.title = `(${++away}) ${TITLE}`;
+      // ding when you can't see it: tab in the background, or a private message from someone not on screen
+      if (document.hidden || (m.type === 'dm' && dmWith !== m.from)) ding();
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { away = 0; document.title = TITLE; }
+    });
+    function ding() { // a short two-note "ding" made by the browser, so no sound file is needed
+      if (!audio) return;
+      const t = audio.currentTime, osc = audio.createOscillator(), gain = audio.createGain();
+      osc.frequency.setValueAtTime(880, t);
+      osc.frequency.setValueAtTime(1320, t + .09);
+      gain.gain.setValueAtTime(.12, t);
+      gain.gain.exponentialRampToValueAtTime(.001, t + .35);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t);
+      osc.stop(t + .35);
     }
 
     // ---- online / last seen: shown under the name of the person in a private chat ----
