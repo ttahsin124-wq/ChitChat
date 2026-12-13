@@ -194,6 +194,24 @@
       max-width: 100%
     }
 
+    .shot {
+      cursor: zoom-in
+    }
+
+    #lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: grid;
+      place-items: center;
+      background: rgba(0, 0, 0, .85);
+      cursor: zoom-out
+    }
+
+    #lightbox img {
+      max-width: 92vw;
+      max-height: 92vh
+    }
 
     .typing {
       color: var(--muted);
@@ -1394,6 +1412,10 @@
       $('fileInput').value = ''; // so picking the same file again still works
       if (file) sendFile(file);
     };
+    $('msgInput').addEventListener('paste', e => { // Ctrl+V a screenshot: it's sent as a picture
+      const file = [...e.clipboardData.files].find(f => IMAGE.test(f.type));
+      if (file) { e.preventDefault(); sendFile(file); }
+    });
     async function sendFile(file) {
       if (file.size > MAX_FILE || !file.size) return note('Files can be up to 2 MB', true);
       const data = await new Promise((done, fail) => { // the file as base64 text
@@ -1462,6 +1484,9 @@
       if (IMAGE.test(f.mime)) { // pictures appear in the chat by themselves
         const img = el('img', 'shot');
         img.alt = f.name;
+        img.tabIndex = 0;
+        img.dataset.cursor = 'zoom';
+        img.onclick = img.onkeydown = e => (e.type === 'click' || e.key === 'Enter') && openLightbox(img);
         getFile(f).then(blob => img.src = URL.createObjectURL(blob));
         return li.append(img);
       }
@@ -1482,6 +1507,15 @@
       };
       li.append(link);
     }
+
+    // ---- a picture shown big over everything; click or Esc closes it ----
+    function openLightbox(img) {
+      if (!img.src) return;
+      Object.assign($('lightbox').querySelector('img'), { src: img.src, alt: img.alt });
+      $('lightbox').hidden = false;
+    }
+    $('lightbox').onclick = () => $('lightbox').hidden = true;
+    addEventListener('keydown', e => { if (e.key === 'Escape') $('lightbox').hidden = true; });
 
     // ---- polls: a question with 2-6 options; one vote each, click your vote again to take it back ----
     $('pollBtn').onclick = () => {
@@ -1864,7 +1898,7 @@
       addEventListener('pointermove', e => {
         cur.classList.add('on');
         dot.style.transform = `translate(${e.clientX}px,${e.clientY}px)`;
-        const t = e.target.closest?.('input, button, a');
+        const t = e.target.closest?.('input, button, a, .shot');
         cur.dataset.mode = !t ? '' : t.matches('input') ? 'text' : 'link';
         label.textContent = t?.dataset.cursor || '';
       });
@@ -2135,6 +2169,7 @@
       });
     }
   </script>
+  <div id="lightbox" hidden><img alt=""></div>
 </body>
 
 </html>
