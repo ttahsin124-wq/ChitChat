@@ -1,0 +1,117 @@
+"""ChitChat web client: serves the 3D UI and bridges each browser tab to the chat server over TCP.
+
+  browser --HTTP POST /login /send /logout--> client.py --TCP JSON lines--> server.py
+  browser <--Server-Sent Events /events------ client.py <--TCP JSON lines-- server.py
+
+Browsers cannot open raw TCP sockets, so this bridge holds one real TCP connection per tab.
+Run:  python client.py [server_host] [server_port] [web_port]   then open http://127.0.0.1:8000
+"""
+import json
+import secrets
+import socket
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+SERVER = (sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1", int(sys.argv[2]) if len(sys.argv) > 2 else 55555)
+WEB_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8000
+PAGE = Path(__file__).with_name("static") / "index.html"
+sessions = {}  # session id -> (tcp socket, line reader), one per browser tab
+
+
+def error(text):
+    return json.dumps({"error": text}).encode()
+
+
+class Bridge(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # keep the console quiet
+
+    def reply(self, code, body=b"", ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/":
+            self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif url.path == "/events":
+            self.events(parse_qs(url.query).get("sid", [""])[0])
+        else:
+            self.reply(404, error("not found"))
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        sid = parse_qs(url.query).get("sid", [""])[0]
+        size = int(self.headers.get("Content-Length") or 0)
+        if size > 8192:
+            return self.reply(413, error("too large"))
+        try:
+            body = json.loads(self.rfile.read(size) or b"{}")
+        except ValueError:
+            return self.reply(400, error("bad json"))
+        if not isinstance(body, dict):
+            body = {}
+        if url.path == "/login":
+            return self.login(body)
+        if sid not in sessions:
+            return self.reply(404, error("Session ended - refresh the page"))
+        sock = sessions[sid][0]
+        try:
+            if url.path == "/send":
+                sock.sendall((json.dumps(body) + "\n").encode())
+            elif url.path == "/logout":
+                sessions.pop(sid, None)
+                sock.shutdown(socket.SHUT_RDWR)  # wakes the /events reader so it cleans up
+        except OSError:
+            return self.reply(502, error("Lost connection to chat server"))
+        self.reply(204)
+
+    def login(self, body):
+        sock = None
+        try:
+            sock = socket.create_connection(SERVER, timeout=5)
+            sock.sendall((json.dumps({"type": "nick", "name": str(body.get("name", ""))}) + "\n").encode())
+            lines = sock.makefile("rb")
+            first = json.loads(lines.readline() or b"{}")
+        except (OSError, ValueError):
+            if sock:
+                sock.close()
+            return self.reply(502, error(f"Can't reach the chat server at {SERVER[0]}:{SERVER[1]}"))
+        if first.get("type") != "welcome":
+            sock.close()
+            return self.reply(400, error(first.get("text", "Login refused")))
+        sock.settimeout(None)
+        sid = secrets.token_urlsafe(16)
+        sessions[sid] = (sock, lines)
+        self.reply(200, json.dumps({"sid": sid, "name": first["name"]}).encode())
+
+    def events(self, sid):
+        if sid not in sessions:
+            return self.reply(404, error("unknown session"))
+        sock, lines = sessions[sid]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            for line in lines:  # each server line is already one JSON event
+                self.wfile.write(b"data: " + line.rstrip(b"\r\n") + b"\n\n")
+                self.wfile.flush()
+        except OSError:
+            pass  # tab closed or server gone
+        finally:
+            sessions.pop(sid, None)
+            sock.close()
+
+
+if __name__ == "__main__":
+    print(f"ChitChat web client: open http://127.0.0.1:{WEB_PORT}   (chat server {SERVER[0]}:{SERVER[1]})")
+    try:
+        ThreadingHTTPServer(("127.0.0.1", WEB_PORT), Bridge).serve_forever()
+    except KeyboardInterrupt:
+        pass
