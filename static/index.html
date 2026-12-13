@@ -1171,6 +1171,7 @@
           tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)),
           tool('delete', () => confirm('Delete this message for everyone?') && send({ type: 'delete', id: m.id })));
       }
+      li.append(tools);
       if (m.reply) { // the message this one answers; click to jump to it
         const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);
         quote.type = 'button';
@@ -1178,7 +1179,7 @@
           ?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
         li.append(quote);
       }
-      li.append(tools, el('span', 'text', m.text), palette, el('div', 'reacts'));
+      li.append(el('span', 'text', m.text), palette, el('div', 'reacts'));
       drawReactions(li, m.reactions);
       push(li);
     }
