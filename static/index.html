@@ -889,6 +889,7 @@
             <button type="button" class="link" id="roomDeleteBtn">delete room</button>
           </p>
         </div>
+        <button type="button" id="pinBar" class="quote" hidden></button>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
             id="cancelEdit">cancel</button></p>
@@ -1016,7 +1017,7 @@
         if (password) join(m.room, password);
       } else if (m.type === 'joined') {
         current = m.room;
-        roomOwner = m.owner; muted = new Set(m.muted);
+        roomOwner = m.owner; muted = new Set(m.muted); pins[m.room] = m.pinned;
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
       } else if (m.type === 'typing') {
@@ -1046,6 +1047,9 @@
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
         seen[m.with] = m; drawStatus();
+        pins[viewKey()] = m.pinned; drawPin();
+      } else if (m.type === 'pinned') {
+        pins[m.key] = m.message; drawPin();
       } else if (m.type === 'presence') {
         seen[m.name] = m; drawStatus();
       } else if (m.type === 'read' && m.by === dmWith) { // they read my private messages: ✓ becomes ✓✓
@@ -1067,6 +1071,8 @@
         } else {
           roomLog = roomLog.filter(e => e.id !== m.id);
           if (li) li.remove();
+          for (const key in pins) if (pins[key]?.id === m.id) pins[key] = null; // a deleted message is unpinned too
+          drawPin();
           if (editingId === m.id) stopEdit();
         }
       } else if (m.type === 'muted' && m.room === current) {
@@ -1278,6 +1284,25 @@
     }
     $('cancelReply').onclick = stopReply;
 
+    // ---- pinned message: one per room / private chat, shown above the messages ----
+    const pins = {}; // chat key ("lobby" or "dm:ana|bob", like the server's) -> { id, from, text } or null
+    const viewKey = () => dmWith ? 'dm:' + [me, dmWith].map(n => n.toLowerCase()).sort().join('|') : current;
+    const canPin = m => m.type === 'dm' || roomOwner === me; // rooms: the owner; private chats: both people
+    function drawPin() {
+      const p = pins[viewKey()];
+      $('pinBar').hidden = !p;
+      $('pinBar').textContent = p ? `📌 ${p.from}: ${p.text}` : '';
+      document.querySelectorAll('[data-pin]').forEach(t => t.textContent = Number(t.dataset.pin) === p?.id ? 'unpin' : 'pin');
+    }
+    $('pinBar').onclick = () => jumpTo(pins[viewKey()]?.id);
+    function jumpTo(id) { // scroll to a message and make it glow for a moment
+      const li = document.querySelector(`#messages li[data-id="${id}"]`);
+      if (!li) return note('That message is older than the 50 shown here');
+      li.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+      li.classList.add('flash');
+      setTimeout(() => li.classList.remove('flash'), 1500);
+    }
+
     // ---- search messages in the chat on screen (the server searches all of it, not just what's loaded) ----
     let findTimer;
     function closeFind() {
@@ -1307,13 +1332,7 @@
         const when = new Date(r.ts * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
         const item = el('button', '', `${r.from} · ${when} — ${r.text}`);
         item.type = 'button';
-        item.onclick = () => {
-          const li = document.querySelector(`#messages li[data-id="${r.id}"]`);
-          if (!li) return note('That message is older than the 50 shown here');
-          li.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
-          li.classList.add('flash');
-          setTimeout(() => li.classList.remove('flash'), 1500);
-        };
+        item.onclick = () => jumpTo(r.id);
         const row = el('li');
         row.append(item);
         return row;
@@ -1398,7 +1417,7 @@
     function showRoom() {
       clearTyping(); stopEdit(); stopReply(); closeFind();
       dmWith = null;
-      drawStatus();
+      drawStatus(); drawPin();
       $('roomName').textContent = `[#${current}]`;
       $('msgInput').placeholder = 'message';
       $('messages').replaceChildren();
@@ -1411,7 +1430,7 @@
       dmWith = name;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;
-      drawStatus();
+      drawStatus(); drawPin();
       $('msgInput').placeholder = `message ${name} privately`;
       $('messages').replaceChildren();
       send({ type: 'dm_open', with: name }); // the server replies with dm_history
@@ -1447,6 +1466,11 @@
       palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
       tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text')?.textContent ?? m.text })),
         tool('react', () => palette.hidden = !palette.hidden));
+      if (canPin(m)) {
+        const pinTool = tool(pins[viewKey()]?.id === m.id ? 'unpin' : 'pin', () => send({ type: 'pin', id: m.id }));
+        pinTool.dataset.pin = m.id; // lets the label follow pin changes
+        tools.append(pinTool);
+      }
       if (m.from === me && !m.file) tools.append(tool('edit', () => startEdit(m.id, li.querySelector('.text').textContent)));
       const iOwnRoom = m.type === 'msg' && roomOwner === me; // owners moderate their room
       if (m.from === me || iOwnRoom) {
@@ -1462,8 +1486,7 @@
       if (m.reply) { // the message this one answers; click to jump to it
         const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);
         quote.type = 'button';
-        quote.onclick = () => document.querySelector(`#messages li[data-id="${m.reply.id}"]`)
-          ?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
+        quote.onclick = () => jumpTo(m.reply.id);
         li.append(quote);
       }
       if (m.file) showFile(li, m.file);

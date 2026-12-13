@@ -23,11 +23,12 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"invite","user":..}  (room owner adds someone to a private room)
                      {"type":"room_password","password":..}  /  {"type":"room_delete"}  (room owner only)
                      {"type":"find","q":..,"with"?}  (search messages in my room, or my private chat with someone)
+                     {"type":"pin","id":..}  (pin a message to the top of its chat; again to unpin)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
-                     | invited (room, by) | found (q, results)
+                     | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -207,6 +208,8 @@ class ChatServer:
                     self.delete_room(me)
                 elif msg.get("type") == "find":
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
+                elif msg.get("type") == "pin":
+                    self.pin(me, as_int(msg.get("id")))
         finally:
             with self.lock:
                 self.clients.discard(me)
@@ -299,7 +302,7 @@ class ChatServer:
             # sent under the lock so no room message can overtake it
             history = [{"type": "msg", "room": room, **m} for m in self.load(room)]
             me.send(type="joined", room=room, history=history, owner=self.db.room_info(room)[0],
-                    muted=self.db.muted_in(room))
+                    muted=self.db.muted_in(room), pinned=self.quote(room, self.db.pinned(room)))
         if old:
             self.room_event(old, f"{me.name} left")
         self.room_event(room, f"{me.name} joined")
@@ -358,9 +361,10 @@ class ChatServer:
         other = self.db.find_name(other)
         if not other:
             return me.send(type="error", text="No such user")
-        history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m}
-                   for m in self.load(dm_key(me.name, other))]
-        me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other))
+        key = dm_key(me.name, other)
+        history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m} for m in self.load(key)]
+        me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other),
+                pinned=self.quote(key, self.db.pinned(key)))
         self.mark_read(me, other)  # opening the chat means I've now seen their messages
 
     def mark_read(self, me, other):
@@ -570,6 +574,21 @@ class ChatServer:
         q = q.strip()[:16]
         found = [name for name in self.db.search_users(q) if name != me.name] if q else []
         me.send(type="search_results", q=q, users=[{"name": n, **self.presence(n)} for n in found])
+
+    def pin(self, me, msg_id):
+        """Pin a message to the top of its chat, or unpin it if it already is.
+        In a room only the owner may; in a private chat either person may."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or not self.can_see(me, found[0]):
+            return
+        key = found[0]
+        if not key.startswith("dm:") and not self.owns(me, key):
+            return me.send(type="error", text="Only the room's owner can pin messages")
+        msg_id = None if self.db.pinned(key) == msg_id else msg_id  # pinning the pinned one = unpin
+        self.db.set_pin(key, msg_id)
+        message = self.quote(key, msg_id)
+        for c in self.audience(key):
+            c.send(type="pinned", key=key, message=message)
 
     def find(self, me, q, other):
         """Search what was said in my room, or in my private chat with `other`."""

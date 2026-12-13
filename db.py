@@ -37,6 +37,9 @@ class Database:
                           room TEXT NOT NULL,
                           user TEXT NOT NULL,
                           PRIMARY KEY (room, user))""")  # people the room's owner has muted there
+        self.query("""CREATE TABLE IF NOT EXISTS pins (
+                          room       TEXT PRIMARY KEY,
+                          message_id INTEGER NOT NULL)""")  # one pinned message per room / private chat
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
                           room   TEXT NOT NULL,
@@ -184,6 +187,7 @@ class Database:
             self.conn.execute(f"DELETE FROM reactions WHERE message_id IN ({in_room})", (name,))
             self.conn.execute("DELETE FROM files WHERE id IN (SELECT file_id FROM messages WHERE room = ?)", (name,))
             for sql in ("DELETE FROM messages WHERE room = ?", "DELETE FROM members WHERE room = ?",
+                        "DELETE FROM pins WHERE room = ?",
                         "DELETE FROM mutes WHERE room = ?", "DELETE FROM rooms WHERE name = ?"):
                 self.conn.execute(sql, (name,))
 
@@ -249,6 +253,7 @@ class Database:
     def delete_message(self, msg_id):
         with self.lock, self.conn:  # all deletes happen together, or none
             self.conn.execute("DELETE FROM reactions WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM pins WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM files WHERE id = (SELECT file_id FROM messages WHERE id = ?)", (msg_id,))
             self.conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
 
@@ -268,6 +273,19 @@ class Database:
         rows = self.query("SELECT m.room, f.data FROM files f JOIN messages m ON m.file_id = f.id WHERE f.id = ?",
                           (file_id,))
         return rows[0] if rows else None
+
+    # ---- pinned messages ----
+    def pinned(self, room):
+        """Id of the message pinned in this room / private chat, or None."""
+        rows = self.query("SELECT message_id FROM pins WHERE room = ?", (room,))
+        return rows[0][0] if rows else None
+
+    def set_pin(self, room, msg_id):
+        """Pin `msg_id` (replacing any earlier pin), or unpin with None."""
+        if msg_id:
+            self.query("INSERT OR REPLACE INTO pins VALUES (?, ?)", (room, msg_id))
+        else:
+            self.query("DELETE FROM pins WHERE room = ?", (room,))
 
     # ---- emoji reactions ----
     def toggle_reaction(self, msg_id, user, emoji):

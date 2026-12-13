@@ -291,6 +291,37 @@ class ChatTest(unittest.TestCase):
         max_.send(type="find", q="xyz-not-there")
         self.assertEqual(max_.until("found")["results"], [])
 
+    def test_pin_messages(self):
+        nora, oli = self.peer("nora"), self.peer("oli")
+        nora.until("joined")
+        oli.until("joined")
+        nora.send(type="join", room="pin-room")
+        nora.until("joined", room="pin-room")
+        oli.send(type="join", room="pin-room")
+        oli.until("joined", room="pin-room")
+        oli.send(type="msg", text="rules: be kind")
+        rules = nora.until("msg", text="rules: be kind")
+        oli.send(type="pin", id=rules["id"])  # not the owner
+        self.assertEqual(oli.until("error")["text"], "Only the room's owner can pin messages")
+        nora.send(type="pin", id=rules["id"])
+        self.assertEqual(oli.until("pinned"), {"type": "pinned", "key": "pin-room",
+                                               "message": {"id": rules["id"], "from": "oli", "text": "rules: be kind"}})
+        oli.send(type="join", room="lobby")
+        oli.until("joined", room="lobby")
+        oli.send(type="join", room="pin-room")  # the pin is remembered
+        self.assertEqual(oli.until("joined", room="pin-room")["pinned"]["id"], rules["id"])
+        nora.send(type="pin", id=rules["id"])  # pinning the pinned message unpins it
+        self.assertIsNone(oli.until("pinned")["message"])
+
+        oli.send(type="dm", to="nora", text="our plan")
+        plan = oli.until("dm", text="our plan")
+        oli.send(type="pin", id=plan["id"])  # either person may pin in a private chat
+        self.assertEqual(nora.until("pinned", key="dm:nora|oli")["message"]["text"], "our plan")
+        oli.send(type="delete", id=plan["id"])
+        oli.until("deleted")
+        oli.send(type="dm_open", **{"with": "nora"})
+        self.assertIsNone(oli.until("dm_history")["pinned"])  # deleting the message removed the pin
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")
