@@ -404,11 +404,35 @@
       color: var(--accent)
     }
 
-    .newroom {
-      display: flex;
-      gap: 8px;
-      padding: 18px 0 32px;
-      border-top: 1px solid var(--line)
+    /* new room: name on top, optional password below, on a dark panel so the particles can't hide the text */
+    .prompt.newroom {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      align-items: center;
+      gap: 8px 10px;
+      padding: 14px 12px;
+      margin-bottom: 32px;
+      border: 1px solid var(--line);
+      background: rgba(0, 0, 0, .78);
+      backdrop-filter: blur(6px)
+    }
+
+    .newroom input {
+      padding: 6px 0;
+      border-bottom: 1px solid var(--line)
+    }
+
+    .newroom input:focus {
+      border-bottom-color: var(--accent)
+    }
+
+    .newroom input::placeholder {
+      color: #b5b5b5
+    }
+
+    .newroom span {
+      font-size: 12px;
+      text-align: center
     }
 
     .prompt {
@@ -760,7 +784,7 @@
       <form class="newroom prompt" id="newRoom">
         <span>+</span><input id="roomInput" maxlength="20" placeholder="new room" aria-label="New room name"
           autocomplete="off">
-        <input id="roomPass" type="password" maxlength="128" placeholder="password (optional)"
+        <span aria-hidden="true">🔒</span><input id="roomPass" type="password" maxlength="128" placeholder="password (optional)"
           aria-label="Room password, optional: makes the room private" autocomplete="new-password">
         <button hidden></button><!-- lets Enter in either box create the room -->
       </form>
