@@ -13,6 +13,7 @@ and relays it to the page with Server-Sent Events.
 ## Features
 
 - **Accounts:** sign up with email, display name and password, then sign in. Passwords are stored only as salted PBKDF2 hashes.
+- **Forgot password:** every account gets a one-time recovery code (shown once, at sign-up or the first sign-in after this feature). "Forgot password?" on the sign-in page takes your email, that code and a new password; the code is then used up and a new one is shown. Without the code, whoever runs the server can set a new password with `python reset_password.py`.
 - **Rooms:** `#lobby`, `#games`, `#study`, plus any room you create. Each room shows how many people are online.
 - **Saved history:** rooms and messages live in SQLite, so they survive a server restart. Joining a room shows its last 50 messages.
 - **Private messages:** click someone's name to chat with just them. A `•` marks names with unread private messages.
@@ -44,6 +45,7 @@ http://127.0.0.1:8000. Allow port 55555 through the firewall.
 | `db.py` | Everything stored on disk: users, rooms, messages (SQLite) |
 | `client.py` | The bridge between the browser and the server |
 | `static/index.html` | The web page: UI, particle cloud, custom cursor |
+| `reset_password.py` | Run on the server machine to set a new password for an account |
 | `test_server.py` | Tests for the server |
 
 `chitchat.db` is created on the first run. It holds accounts and messages, so `.gitignore` keeps it out of git.
@@ -67,7 +69,7 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 
 | Direction | Messages |
 |---|---|
-| client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` |
+| client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
 | client → server, after that | `join` (room), `msg` (text), `dm` (to, text), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji) |
 | server → client | `welcome`, `error`, `joined` (+ last 50 messages), `msg`, `system` (+ users in room), `rooms` (online count per room), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions` |
 
