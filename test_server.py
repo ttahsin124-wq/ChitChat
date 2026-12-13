@@ -170,6 +170,25 @@ class ChatTest(unittest.TestCase):
         yan.send(type="file_start", name="huge.bin", mime="", size=3 * 1024 * 1024)
         self.assertEqual(yan.until("error")["text"], "Files can be up to 2 MB")
 
+    def test_private_room_needs_its_password(self):
+        bea, cal = self.peer("bea"), self.peer("cal")
+        bea.until("joined")
+        cal.until("joined")
+        bea.send(type="join", room="secret", password="open-sesame")
+        bea.until("joined", room="secret")
+        while "secret" not in cal.until("rooms")["private"]:  # skip room lists sent before it was made
+            pass
+        cal.send(type="join", room="secret")
+        self.assertEqual(cal.until("locked")["text"], "#secret is private: enter its password")
+        cal.send(type="join", room="secret", password="wrong")
+        self.assertEqual(cal.until("locked")["text"], "Wrong password for #secret")
+        cal.send(type="join", room="secret", password="open-sesame")
+        cal.until("joined", room="secret")
+        cal.send(type="join", room="lobby")
+        cal.until("joined", room="lobby")
+        cal.send(type="join", room="secret")  # a member now: no password needed
+        cal.until("joined", room="secret")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

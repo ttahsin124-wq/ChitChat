@@ -760,6 +760,9 @@
       <form class="newroom prompt" id="newRoom">
         <span>+</span><input id="roomInput" maxlength="20" placeholder="new room" aria-label="New room name"
           autocomplete="off">
+        <input id="roomPass" type="password" maxlength="128" placeholder="password (optional)"
+          aria-label="Room password, optional: makes the room private" autocomplete="new-password">
+        <button hidden></button><!-- lets Enter in either box create the room -->
       </form>
     </div>
 
@@ -862,7 +865,8 @@
       return r.status === 204 ? null : r.json();
     }
     const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
-    const join = room => room && room !== current && send({ type: 'join', room });
+    const join = (room, password) => room && room !== current && send({ type: 'join', room, password });
+    let privateRooms = new Set(); // rooms that need a password (shown with 🔒)
 
     // one form for three jobs: sign in, create account (adds the name field),
     // and reset password (adds the recovery code field; the password box takes the new password)
@@ -931,7 +935,10 @@
 
     function handle(m) {
       if (m.type === 'rooms') {
-        rooms = m.rooms; renderRooms();
+        rooms = m.rooms; privateRooms = new Set(m.private); renderRooms();
+      } else if (m.type === 'locked') { // a private room: ask for its password and try again
+        const password = prompt(`${m.text}\n\nPassword:`);
+        if (password) join(m.room, password);
       } else if (m.type === 'joined') {
         current = m.room;
         roomLog = [...m.history];
@@ -1345,7 +1352,8 @@
         const dots = el('div', 'dots');
         for (let i = 0; i < Math.max(n, 1) && i < 12; i++) dots.append(el('i', n ? '' : 'empty'));
         const meta = el('div', 'meta');
-        meta.append(el('span', '', `#${name}\nroom`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
+        const kind = privateRooms.has(name) ? 'private room 🔒' : 'room';
+        meta.append(el('span', '', `#${name}\n${kind}`), el('span', '', `${pad(n)} online\n${here ? 'you are here' : 'join ->'}`));
         card.append(dots, meta);
         card.onclick = () => name === current ? showRoom() : join(name); // own room = leave the private chat
         return card;
@@ -1364,8 +1372,8 @@
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();
-      join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'));
-      $('roomInput').value = '';
+      join($('roomInput').value.trim().toLowerCase().replace(/\s+/g, '-'), $('roomPass').value);
+      $('roomInput').value = $('roomPass').value = '';
     };
 
     // ---------------- pointer (shared by cursor, fluid and camera) ----------------

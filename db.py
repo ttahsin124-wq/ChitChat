@@ -26,6 +26,13 @@ class Database:
         self.add_column("users", "recovery BLOB")
         self.add_column("users", "last_seen REAL")  # when they last went offline
         self.query("CREATE TABLE IF NOT EXISTS rooms (name TEXT PRIMARY KEY)")
+        self.add_column("rooms", "owner TEXT")     # who made it (NULL for the built-in rooms)
+        self.add_column("rooms", "salt BLOB")      # private rooms have a password, stored as a hash
+        self.add_column("rooms", "pw_hash BLOB")   # like account passwords (NULL = public room)
+        self.query("""CREATE TABLE IF NOT EXISTS members (
+                          room TEXT NOT NULL,
+                          user TEXT NOT NULL,
+                          PRIMARY KEY (room, user))""")  # who may enter a private room without its password
         self.query("""CREATE TABLE IF NOT EXISTS messages (
                           id     INTEGER PRIMARY KEY,
                           room   TEXT NOT NULL,
@@ -145,11 +152,34 @@ class Database:
         return [name for (name,) in rows]
 
     # ---- rooms and messages ----
-    def add_room(self, name):
-        self.query("INSERT OR IGNORE INTO rooms VALUES (?)", (name,))
+    def add_room(self, name, owner=None, password=None):
+        """Make a room. With a password it is private: only members, or people who know the password, get in."""
+        salt = os.urandom(16) if password else None
+        self.query("INSERT OR IGNORE INTO rooms (name, owner, salt, pw_hash) VALUES (?, ?, ?, ?)",
+                   (name, owner, salt, password and self.hash_password(password, salt)))
+        if password:
+            self.add_member(name, owner)
 
     def room_names(self):
         return [name for (name,) in self.query("SELECT name FROM rooms ORDER BY rowid")]
+
+    def room_info(self, name):
+        """(owner, is it private?) of a room."""
+        rows = self.query("SELECT owner, pw_hash IS NOT NULL FROM rooms WHERE name = ?", (name,))
+        return (rows[0][0], bool(rows[0][1])) if rows else (None, False)
+
+    def private_rooms(self):
+        return [name for (name,) in self.query("SELECT name FROM rooms WHERE pw_hash IS NOT NULL")]
+
+    def check_room_password(self, name, password):
+        rows = self.query("SELECT salt, pw_hash FROM rooms WHERE name = ? AND pw_hash IS NOT NULL", (name,))
+        return bool(rows) and hmac.compare_digest(self.hash_password(password, rows[0][0]), rows[0][1])
+
+    def add_member(self, room, user):
+        self.query("INSERT OR IGNORE INTO members VALUES (?, ?)", (room, user))
+
+    def is_member(self, room, user):
+        return bool(self.query("SELECT 1 FROM members WHERE room = ? AND user = ?", (room, user)))
 
     def save_message(self, room, sender, text, ts, reply_to=None, file_id=None):
         """Store a message and return its id (used later to edit or delete it)."""

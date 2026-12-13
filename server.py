@@ -6,7 +6,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
   client -> server   {"type":"register","email":..,"password":..,"name":..}
                      or {"type":"login","email":..,"password":..}
                      or {"type":"reset","email":..,"code":..,"password":..}  (forgot password; first line), then
-                     {"type":"join","room":..}  /  {"type":"msg","text":..}
+                     {"type":"join","room":..,"password"?}  /  {"type":"msg","text":..}
+                     (joining a new room makes it, owned by you; a password makes it private)
                      {"type":"dm","to":..,"text":..}  /  {"type":"dm_open","with":..}  (private messages)
                      msg and dm may add "reply_to": id of the message they answer
                      {"type":"typing"}  or  {"type":"typing","to":..}
@@ -21,7 +22,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
-                     | file_part (id, data, last)
+                     | file_part (id, data, last) | locked (room needs its password)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -142,7 +143,7 @@ class ChatServer:
             self.announce(name)
             while (msg := read(lines)) is not None:
                 if msg.get("type") == "join":
-                    self.join(me, str(msg.get("room", "")))
+                    self.join(me, str(msg.get("room", "")), str(msg.get("password") or ""))
                 elif msg.get("type") == "msg":
                     self.chat(me, str(msg.get("text", "")), as_int(msg.get("reply_to")))
                 elif msg.get("type") == "dm":
@@ -241,10 +242,16 @@ class ChatServer:
             me.send(type="account", ok=True, text="New recovery code made; the old one no longer works",
                     code=self.db.replace_recovery_code(me.email))
 
-    def join(self, me, room):
+    def join(self, me, room, password=""):
+        """Enter a room. A room that doesn't exist yet is made, owned by `me`; a password makes it private."""
         room = room.strip().lower()
         if not ROOM_RE.fullmatch(room):
             return me.send(type="error", text="Room names use 1-20 letters, digits, - or _")
+        existed = room in self.rooms
+        if existed and room != me.room and not self.may_enter(me, room, password):  # outside the lock: may sleep
+            return
+        if not existed and password and not 4 <= len(password) <= 128:
+            return me.send(type="error", text="Room passwords must be 4-128 characters")
         with self.lock:
             if room == me.room:
                 return
@@ -252,7 +259,9 @@ class ChatServer:
                 if len(self.rooms) >= MAX_ROOMS:
                     return me.send(type="error", text="Room limit reached")
                 self.rooms.append(room)
-                self.db.add_room(room)
+                self.db.add_room(room, me.name, password or None)
+            elif not existed:  # someone made it a moment ago, so its password wasn't checked
+                return me.send(type="error", text=f"#{room} was just made by someone else; click it to join")
             old, me.room = me.room, room
             # sent under the lock so no room message can overtake it
             history = [{"type": "msg", "room": room, **m} for m in self.load(room)]
@@ -261,6 +270,20 @@ class ChatServer:
             self.room_event(old, f"{me.name} left")
         self.room_event(room, f"{me.name} joined")
         self.broadcast_rooms()
+
+    def may_enter(self, me, room, password):
+        """Private rooms let in their owner and members, and anyone with the password (who becomes a member)."""
+        owner, private = self.db.room_info(room)
+        if not private or me.name == owner or self.db.is_member(room, me.name):
+            return True
+        if password and self.db.check_room_password(room, password):
+            self.db.add_member(room, me.name)
+            return True
+        if password:
+            time.sleep(1)  # slows down guessing
+        me.send(type="locked", room=room,
+                text=f"Wrong password for #{room}" if password else f"#{room} is private: enter its password")
+        return False
 
     def chat(self, me, text, reply_to=None, upload=None):
         text = text.strip()[:500]
@@ -362,7 +385,10 @@ class ChatServer:
 
     def can_see(self, me, key):
         """May `me` see what was said in room / private chat `key`?"""
-        return me.name.lower() in key[3:].split("|") if key.startswith("dm:") else True
+        if key.startswith("dm:"):
+            return me.name.lower() in key[3:].split("|")
+        owner, private = self.db.room_info(key)
+        return not private or me.name == owner or self.db.is_member(key, me.name)
 
     def file_get(self, me, file_id):
         """Send a file's bytes in base64 pieces; the last one says last=True."""
@@ -468,8 +494,9 @@ class ChatServer:
                 if c.room:
                     counts[c.room] += 1
             everyone = list(self.clients)
+        private = self.db.private_rooms()
         for c in everyone:
-            c.send(type="rooms", rooms=counts)
+            c.send(type="rooms", rooms=counts, private=private)
 
 
 if __name__ == "__main__":
