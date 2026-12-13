@@ -481,6 +481,12 @@ class ChatTest(unittest.TestCase):
         history = Peer(again.port, "ana", register=False).until("joined", room="lobby")["history"]
         self.assertEqual([m["text"] for m in history], ["still here?"])
 
+    def test_ping_echoes_its_time(self):
+        pip = self.peer("pip")
+        pip.until("joined", room="lobby")
+        pip.send(type="ping", t=12345.5)
+        self.assertEqual(pip.until("pong")["t"], 12345.5)
+
     def test_plain_tcp_client_is_dropped(self):
         with socket.create_connection(("127.0.0.1", self.server.port), timeout=3) as plain:
             plain.sendall(b'{"type":"login","email":"a@b.cd","password":"x"}\n')

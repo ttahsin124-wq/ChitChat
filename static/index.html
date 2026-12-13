@@ -570,6 +570,17 @@
       margin-left: 14px
     }
 
+    /* round trip to the server, next to the header links */
+    #ping {
+      color: var(--muted);
+      font-size: 11px;
+      margin-right: 14px
+    }
+
+    #ping.bad {
+      color: #ff8fa3
+    }
+
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -933,6 +944,7 @@
         <div class="head">
           <h2 class="blend" id="roomName">[#lobby]</h2>
           <span>
+            <span id="ping" role="status" title="Round trip to the chat server and back"></span>
             <button type="button" class="link" id="findBtn" aria-expanded="false">search</button>
             <button type="button" class="link" id="accountBtn">account</button>
             <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
@@ -997,7 +1009,7 @@
     // ---------------- chat ----------------
     async function post(path, body) {
       const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Request failed');
+      if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || 'Request failed'), { status: r.status });
       return r.status === 204 ? null : r.json();
     }
     const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
@@ -1055,24 +1067,80 @@
         }));
       } catch (err) { $('loginError').textContent = err.message; return; }
       finally { $('authSubmit').disabled = false; }
+      // kept only in this tab's memory, so a dropped connection can sign in again by itself
+      creds = { email: $('emailInput').value.trim(), password: $('passInput').value };
       $('passInput').value = $('codeInput').value = '';
       $('loginView').hidden = true;
       if (code) { // a new recovery code: show it once before the chat
         $('codeText').textContent = code;
         $('codeView').hidden = false;
       } else showChat();
-      const es = new EventSource('/events?sid=' + sid);
-      es.onmessage = ev => handle(JSON.parse(ev.data));
-      es.onerror = () => { es.close(); note('Disconnected from the server. Refresh to reconnect.', true); };
-      addEventListener('pagehide', () => navigator.sendBeacon('/logout?sid=' + sid));
+      connect();
     };
+    addEventListener('pagehide', () => sid && navigator.sendBeacon('/logout?sid=' + sid));
+
+    // ---- connection: heartbeat (ping), and signing in again by itself when the connection drops ----
+    let creds = null, es = null, resume = null, reconnecting = false, lastPong = 0;
+    const ping = () => post('/send?sid=' + sid, { type: 'ping', t: performance.now() }).catch(() => { });
+    function connect() {
+      es = new EventSource('/events?sid=' + sid);
+      es.onopen = ping;
+      es.onmessage = ev => handle(JSON.parse(ev.data));
+      es.onerror = () => sid && reconnect();
+      lastPong = Date.now();
+    }
+    function stopConnection() { // on purpose: log out, or signed in elsewhere
+      const old = sid;
+      sid = null;
+      reconnecting = false;
+      es?.close();
+      $('ping').textContent = '';
+      return old;
+    }
+    async function reconnect() {
+      if (reconnecting) return;
+      reconnecting = true;
+      es?.close();
+      resume = { room: current, dm: dmWith }; // where to go back to once signed in again
+      note('Connection lost. Reconnecting…', true);
+      for (let wait = 1000; ; wait = Math.min(wait * 2, 10000)) { // 1 s, 2 s, 4 s … then every 10 s
+        drawPing(null);
+        await new Promise(r => setTimeout(r, wait));
+        if (!reconnecting) return; // logged out meanwhile
+        try {
+          ({ sid } = await post('/login', { mode: 'login', ...creds }));
+          break;
+        } catch (err) {
+          if (err.status === 400) { // the server is up but refused us (password changed elsewhere?)
+            note(`Can't sign in again: ${err.message}. Refresh the page to sign in.`, true);
+            reconnecting = false;
+            return;
+          }
+        }
+      }
+      reconnecting = false;
+      connect();
+      note('Reconnected.');
+    }
+    function drawPing(ms) {
+      $('ping').textContent = ms == null ? 'reconnecting…' : `● ${ms} ms`;
+      $('ping').className = ms == null || ms > 300 ? 'bad' : '';
+    }
+    setInterval(() => {
+      if (!sid || reconnecting) return;
+      if (Date.now() - lastPong > 15000) return reconnect(); // three pings went unanswered: the line is dead
+      ping();
+    }, 5000);
 
     // The message list shows either the current room or a private chat (dmWith = the other person).
     let dmWith = null, roomLog = [], roomUsers = [];
     const unread = new Set(); // people who sent private messages we haven't opened yet
 
     function handle(m) {
-      if (m.type === 'rooms') {
+      if (m.type === 'pong') {
+        lastPong = Date.now();
+        drawPing(Math.round(performance.now() - m.t));
+      } else if (m.type === 'rooms') {
         rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); renderRooms(); drawStatus();
       } else if (m.type === 'found') {
         showFound(m);
@@ -1086,6 +1154,10 @@
         roomOwner = m.owner; muted = new Set(m.muted); pins[m.room] = m.pinned;
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
+        if (resume) { // signed in again after a drop: the server put us in the lobby; go back where we were
+          if (resume.room && resume.room !== m.room) { send({ type: 'join', room: resume.room }); resume.room = null; }
+          else { if (resume.dm) openDm(resume.dm); resume = null; }
+        }
       } else if (m.type === 'typing') {
         // only show it for the conversation on screen
         const onScreen = m.room ? (!dmWith && m.room === current) : dmWith === m.from;
@@ -1155,6 +1227,7 @@
       } else if (m.type === 'account') {
         accountAnswer(m);
       } else if (m.type === 'error') {
+        if (m.replaced) stopConnection(); // another tab took over this account: don't fight it by reconnecting
         note(m.text, true);
       }
     }
@@ -1458,17 +1531,22 @@
     }
     $('accountBtn').onclick = () => showAccount(true);
     $('accountBack').onclick = () => showAccount(false);
+    let newPassword = null; // becomes creds.password if the server accepts the change
     $('accountForm').onsubmit = e => {
       e.preventDefault();
-      send({ type: 'change_password', old: $('curPass').value, new: $('newPass').value });
+      newPassword = $('newPass').value;
+      send({ type: 'change_password', old: $('curPass').value, new: newPassword });
       $('curPass').value = $('newPass').value = '';
     };
     $('newCodeBtn').onclick = () => {
       if (!$('curPass').reportValidity()) return; // only the current password is needed here
+      newPassword = null;
       send({ type: 'new_code', password: $('curPass').value });
       $('curPass').value = $('newPass').value = '';
     };
     function accountAnswer(m) {
+      if (m.ok && newPassword) creds.password = newPassword;
+      newPassword = null;
       $('accountMsg').textContent = m.text;
       $('accountMsg').className = m.ok ? '' : 'err';
       if (m.code) { // show the new code the same way as at sign-up
@@ -1479,7 +1557,7 @@
     }
 
     $('logoutBtn').onclick = async () => {
-      await post('/logout?sid=' + sid, {}).catch(() => { }); // closes our TCP connection; the room sees "left"
+      await post('/logout?sid=' + stopConnection(), {}).catch(() => { }); // closes our TCP connection; the room sees "left"
       location.reload(); // back to a clean sign-in screen
     };
 

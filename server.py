@@ -26,12 +26,13 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"pin","id":..}  (pin a message to the top of its chat; again to unpin)
                      {"type":"group","name":..,"members":[names]}  (group chat: only its members see it)
                      {"type":"poll","question":..,"options":[2-6],"to"?}  /  {"type":"vote","id":..,"choice":index}
+                     {"type":"ping","t":..}  (heartbeat: the server echoes t back so the client can time the round trip)
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
                      | file_part (id, data, last) | locked (room needs its password) | muted (room, muted names)
                      | invited (room, by) | found (q, results) | pinned (key: room or "dm:a|b", message or null)
-                     | poll (id, votes: a list of names per option)
+                     | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
@@ -167,7 +168,9 @@ class ChatServer:
                 if msg.get("type") in ("msg", "dm", "file_start", "poll") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
-                if msg.get("type") == "join":
+                if msg.get("type") == "ping":
+                    me.send(type="pong", t=msg.get("t"))
+                elif msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")), str(msg.get("password") or ""))
                 elif msg.get("type") == "msg":
                     self.chat(me, str(msg.get("text", "")), as_int(msg.get("reply_to")))
@@ -264,7 +267,7 @@ class ChatServer:
             self.clients.add(me)
         if old:
             old.replaced = True
-            old.send(type="error", text="You signed in somewhere else")
+            old.send(type="error", text="You signed in somewhere else", replaced=True)
             try:
                 old.sock.shutdown(socket.SHUT_RDWR)  # its own thread sees the close and cleans up
             except OSError:
