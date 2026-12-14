@@ -52,6 +52,12 @@ and relays it to the page with Server-Sent Events.
 - **Profile pictures:** "choose picture" on the account page. The page shrinks any photo to a 128×128 JPEG (center square) before sending, and it replaces the colored circle for everyone, live. "remove picture" brings the color back.
 - **Block:** in a private chat, "block name" stops their private messages to you (and their typing signal). "unblock" undoes it.
 - **Light theme:** switch on the account page; the browser remembers it.
+- **Protocol inspector:** "watch the protocol →" on the stats page lists every JSON line live, ↑ sent and ↓ received, so you can see the protocol at work. Passwords and codes show as `***`; tick "hide ping/pong" to cut the noise.
+- **Bandwidth chart:** the stats page draws bytes per second received and sent by the server over the last 2 minutes. Point at it to read exact values.
+- **End-to-end encrypted private messages:** each browser makes an ECDH P-256 key pair and keeps the private half to itself; only the public half goes to the server. Private texts are sealed with AES-GCM under a key both sides derive, so the server stores and relays only `e2e:…` it can't read. 🔒 marks them. Files and polls are not encrypted, and a message can only be read in the browser that holds the key.
+- **Voice calls:** "📞 call name" in a private chat. The server only passes the WebRTC setup (offer, answer, ICE candidates) along; the sound goes straight between the two browsers. No STUN/TURN server, so calls work on the same machine or LAN, not across the internet.
+- **Server console:** type in the server's terminal: `who`, `rooms`, `stats`, `say <text>` (a 📢 note for everyone online), `kick <name>`, `help`.
+- **Load test:** `python loadtest.py` (see below).
 
 ## Run
 
@@ -72,6 +78,10 @@ bridge listens on the network and serves HTTPS with the same `cert.pem`/`key.pem
 Wi-Fi in plain text. The certificate is self-signed, so the browser warns once: choose Advanced → Proceed.
 Allow port 8000 through the firewall when Windows asks.
 
+**Load test:** `python loadtest.py [--clients 20] [--messages 5] [--csv results.csv]` starts its own server on a
+throwaway database, connects that many bots to one room and has each send messages. It reports how many
+deliveries arrived, throughput, and latency (min, average, p50, p95, p99, max) with a small histogram.
+
 ## Files
 
 | File | What it does |
@@ -82,6 +92,7 @@ Allow port 8000 through the firewall when Windows asks.
 | `static/index.html` | The web page: UI, particle cloud, custom cursor |
 | `reset_password.py` | Run on the server machine to set a new password for an account |
 | `test_server.py` | Tests for the server |
+| `loadtest.py` | Measures latency and throughput with many clients at once |
 
 `chitchat.db` is created on the first run. It holds accounts and messages, so `.gitignore` keeps it out of git.
 
@@ -105,8 +116,8 @@ for yourself, capture port 55555 in Wireshark: you'll see TLS records, not reada
 | Direction | Messages |
 |---|---|
 | client → server, first line | `{"type":"register","email":..,"password":..,"name":..}` or `{"type":"login","email":..,"password":..}` or `{"type":"reset","email":..,"code":..,"password":..}` |
-| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice), `ping` (t), `stats`, `forward` (id, to: name or #room), `leave`, `color` (color), `picture` (data: base64 JPEG, or "" to remove), `block` (user, on) |
-| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes), `pong` (t), `stats` (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime), `unread` (room), `colors` ({name: color}), `pictures` ({name: base64 JPEG or null}), `blocked` (names); `rooms` also carries unread counts |
+| client → server, after that | `join` (room, optional password), `msg` (text, optional reply_to), `dm` (to, text, optional reply_to), `dm_open` (with), `typing` (optional to), `edit` (id, text), `delete` (id), `search` (q), `react` (id, emoji), `read` (with), `change_password` (old, new), `new_code` (password), `file_start` (name, mime, size, optional to / reply_to) + `file_chunk` (data) + `file_end`, `file_get` (id), `kick` (user), `mute` (user, on), `invite` (user), `room_password` (password), `room_delete`, `group` (name, members), `find` (q, optional with), `pin` (id), `poll` (question, options, optional to), `vote` (id, choice), `ping` (t), `stats`, `forward` (id, to: name or #room), `leave`, `color` (color), `picture` (data: base64 JPEG, or "" to remove), `block` (user, on), `pubkey` (key: base64 P-256 public key), `call` (to, data: WebRTC setup, passed on as-is) |
+| server → client | `welcome`, `error`, `joined` (+ last 50 messages, owner, muted, pinned), `msg`, `system` (+ users in room), `rooms` (online count per room, private rooms, my groups), `dm`, `dm_history`, `typing`, `edited`, `deleted`, `search_results`, `reactions`, `presence` (online, last_seen), `read` (by), `account` (ok, text, maybe a new code), `file_part` (id, data, last), `locked` (room needs a password), `muted` (room, names), `invited` (room, by), `found` (q, results), `pinned` (key, message), `poll` (id, votes), `pong` (t), `stats` (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime), `unread` (room), `colors` ({name: color}), `pictures` ({name: base64 JPEG or null}), `blocked` (names), `call` (from, data), `announce` (text from the server console); `dm_history` also carries the other person's `key`; `rooms` also carries unread counts |
 
 Newline framing solves the classic `recv(1024)` bug, where two messages arrive glued together
 or one message arrives split in two.
