@@ -33,6 +33,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"color","color":one of COLORS}  /  {"type":"block","user":..,"on":true|false}
                      {"type":"picture","data":<base64 JPEG, or "" to remove>}  (profile picture)
                      {"type":"call","to":..,"data":{..}}  (voice call setup: passed to that person as-is)
+                     msg, dm and file_start may add "ttl": one of TTLS seconds (a disappearing message)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -80,6 +81,7 @@ CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON
 COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3ccfcf", "#ff6b6b")  # avatar colors
 PUBKEY_RE = re.compile(r"[A-Za-z0-9+/]{80,120}={0,2}")  # a raw P-256 public key is 65 bytes = 88 base64 characters
 MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
+TTLS = (30, 300, 3600, 86400)  # disappearing messages: 30 s, 5 min, 1 hour or 1 day
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
@@ -110,6 +112,12 @@ def clip(text, private):
     than what they say, so they may use up to 4000 (500 characters of text, encrypted, fit)."""
     text = text.strip()
     return text[:4000] if private and text.startswith("e2e:") else text[:500]
+
+
+def ttl_of(msg):
+    """The disappearing-message time a client asked for, or None (kept forever)."""
+    ttl = as_int(msg.get("ttl"))
+    return ttl if ttl in TTLS else None
 
 
 def dm_key(a, b):
@@ -164,6 +172,7 @@ class ChatServer:
         self.rooms = self.db.room_names()  # every room ever created, kept across restarts
 
     def serve_forever(self):
+        threading.Thread(target=self.sweep, daemon=True).start()
         while True:
             try:
                 conn, _ = self.sock.accept()
@@ -172,6 +181,15 @@ class ChatServer:
             except OSError:  # listening socket closed
                 return
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def sweep(self):
+        """Once a second, delete disappearing messages whose time is up, for everyone who has them on screen."""
+        while True:
+            time.sleep(1)
+            for msg_id, key in self.db.expired(time.time()):
+                self.db.delete_message(msg_id)
+                for c in self.audience(key):
+                    c.send(type="deleted", id=msg_id)
 
     def handle(self, raw):
         # TLS handshake runs in this client's thread so a slow or bogus peer can't stall accept()
@@ -213,9 +231,10 @@ class ChatServer:
                 elif msg.get("type") == "join":
                     self.join(me, str(msg.get("room", "")), str(msg.get("password") or ""))
                 elif msg.get("type") == "msg":
-                    self.chat(me, str(msg.get("text", "")), as_int(msg.get("reply_to")))
+                    self.chat(me, str(msg.get("text", "")), as_int(msg.get("reply_to")), ttl=ttl_of(msg))
                 elif msg.get("type") == "dm":
-                    self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")), as_int(msg.get("reply_to")))
+                    self.direct(me, str(msg.get("to", "")), str(msg.get("text", "")), as_int(msg.get("reply_to")),
+                                ttl=ttl_of(msg))
                 elif msg.get("type") == "dm_open":
                     self.open_dm(me, str(msg.get("with", "")))
                 elif msg.get("type") == "typing":
@@ -455,7 +474,7 @@ class ChatServer:
         for c in self.audience(found[0]):
             c.send(type="poll", id=msg_id, votes=votes)
 
-    def chat(self, me, text, reply_to=None, upload=None, poll=None, room=None):
+    def chat(self, me, text, reply_to=None, upload=None, poll=None, room=None, ttl=None):
         """A room message: to my room, or (forwarding) to `room`."""
         text, room = text.strip()[:500], room or me.room
         if not text or not room:  # no room for a moment while a deleted room's people move to the lobby
@@ -464,10 +483,11 @@ class ChatServer:
             return me.send(type="error", text=f"The owner of #{room} has muted you here")
         reply = self.quote(room, reply_to)
         file = self.store_file(upload)
-        msg = {"type": "msg", "room": room, "from": me.name, "text": text, "ts": time.time(), "edited": False,
+        ts = time.time()
+        msg = {"type": "msg", "room": room, "from": me.name, "text": text, "ts": ts, "edited": False, "expires": ttl and ts + ttl,
                "reactions": {}, "reply": reply, "file": file, "poll": poll and {"options": poll, "votes": [[] for _ in poll]}}
         with self.lock:
-            msg["id"] = self.db.save_message(room, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
+            msg["id"] = self.db.save_message(room, me.name, text, ts, reply and reply["id"], file and file["id"], msg["expires"])
             if poll:
                 self.db.save_poll(msg["id"], poll)
             members = [c for c in self.clients if c.room == room]
@@ -478,7 +498,7 @@ class ChatServer:
             if self.can_see(c, room):
                 c.send(type="unread", room=room)
 
-    def direct(self, me, to, text, reply_to=None, upload=None, poll=None):
+    def direct(self, me, to, text, reply_to=None, upload=None, poll=None, ttl=None):
         """Private message: saved, then sent only to the two people in the conversation."""
         text, to = clip(text, True), self.db.find_name(to)
         if not to:
@@ -490,11 +510,12 @@ class ChatServer:
         key = dm_key(me.name, to)
         reply = self.quote(key, reply_to)
         file = self.store_file(upload)
-        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": time.time(), "edited": False,
+        ts = time.time()
+        msg = {"type": "dm", "from": me.name, "to": to, "text": text, "ts": ts, "edited": False, "expires": ttl and ts + ttl,
                "seen": False, "reactions": {}, "reply": reply, "file": file,
                "poll": poll and {"options": poll, "votes": [[] for _ in poll]}}
         with self.lock:
-            msg["id"] = self.db.save_message(key, me.name, text, msg["ts"], reply and reply["id"], file and file["id"])
+            msg["id"] = self.db.save_message(key, me.name, text, ts, reply and reply["id"], file and file["id"], msg["expires"])
             if poll:
                 self.db.save_poll(msg["id"], poll)
             both = [c for c in self.clients if c.name in (me.name, to)]
@@ -528,8 +549,8 @@ class ChatServer:
         polls = self.db.polls_for([row[0] for row in rows])
         return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
                  "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to),
-                 "file": file_id and self.db.file_info(file_id), "poll": polls.get(i)}
-                for i, sender, text, ts, edited, seen, reply_to, file_id in rows]
+                 "file": file_id and self.db.file_info(file_id), "poll": polls.get(i), "expires": expires}
+                for i, sender, text, ts, edited, seen, reply_to, file_id, expires in rows]
 
     # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----
     def file_start(self, me, msg):
@@ -539,7 +560,7 @@ class ChatServer:
             return me.send(type="error", text="Files can be up to 2 MB")
         me.upload = {"name": str(msg.get("name", "")).strip()[-100:] or "file",  # keep the end: the extension
                      "mime": str(msg.get("mime", ""))[:100], "size": size, "data": bytearray(),
-                     "to": str(msg.get("to") or ""), "reply_to": as_int(msg.get("reply_to"))}
+                     "to": str(msg.get("to") or ""), "reply_to": as_int(msg.get("reply_to")), "ttl": ttl_of(msg)}
 
     def file_chunk(self, me, data):
         up = me.upload
@@ -559,9 +580,9 @@ class ChatServer:
         if not up or len(up["data"]) != up["size"]:
             return me.send(type="error", text="The file didn't arrive completely; please send it again")
         if up["to"]:
-            self.direct(me, up["to"], up["name"], up["reply_to"], up)
+            self.direct(me, up["to"], up["name"], up["reply_to"], up, ttl=up["ttl"])
         else:
-            self.chat(me, up["name"], up["reply_to"], up)
+            self.chat(me, up["name"], up["reply_to"], up, ttl=up["ttl"])
 
     def store_file(self, upload):
         """Save a finished upload; returns what messages show about it ({"id", "name", "mime", "size"})."""

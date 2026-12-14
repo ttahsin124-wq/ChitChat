@@ -73,6 +73,8 @@ class Database:
         self.add_column("messages", "seen INTEGER NOT NULL DEFAULT 0")  # private messages: 1 once the other person read it
         self.add_column("messages", "reply_to INTEGER")  # id of the message this one answers (NULL = not a reply)
         self.add_column("messages", "file_id INTEGER")  # a shared file (NULL = plain text message)
+        self.add_column("messages", "expires REAL")  # disappearing message: deleted at this Unix time (NULL = kept)
+        self.query("CREATE INDEX IF NOT EXISTS messages_expiring ON messages (expires) WHERE expires IS NOT NULL")
         self.query("""CREATE TABLE IF NOT EXISTS files (
                           id   INTEGER PRIMARY KEY,
                           name TEXT NOT NULL,
@@ -288,19 +290,23 @@ class Database:
     def muted_in(self, room):
         return [user for (user,) in self.query("SELECT user FROM mutes WHERE room = ? ORDER BY user", (room,))]
 
-    def save_message(self, room, sender, text, ts, reply_to=None, file_id=None):
+    def save_message(self, room, sender, text, ts, reply_to=None, file_id=None, expires=None):
         """Store a message and return its id (used later to edit or delete it)."""
         with self.lock, self.conn:
             return self.conn.execute(
-                "INSERT INTO messages (room, sender, text, ts, reply_to, file_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (room, sender, text, ts, reply_to, file_id)).lastrowid
+                "INSERT INTO messages (room, sender, text, ts, reply_to, file_id, expires) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (room, sender, text, ts, reply_to, file_id, expires)).lastrowid
 
-    def recent_messages(self, room, limit=50):
-        """The last `limit` messages of a room, oldest first,
-        as (id, sender, text, ts, edited, seen, reply_to, file_id)."""
-        rows = self.query("SELECT id, sender, text, ts, edited, seen, reply_to, file_id FROM messages "
-                          "WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
+    def recent_messages(self, room, limit=50, before=None):
+        """The last `limit` messages of a room (only those older than id `before`, if given), oldest first,
+        as (id, sender, text, ts, edited, seen, reply_to, file_id, expires)."""
+        rows = self.query("SELECT id, sender, text, ts, edited, seen, reply_to, file_id, expires FROM messages "
+                          "WHERE room = ? AND id < ? ORDER BY id DESC LIMIT ?", (room, before or 2 ** 62, limit))
         return rows[::-1]
+
+    def expired(self, now):
+        """(id, room) of disappearing messages whose time is up."""
+        return self.query("SELECT id, room FROM messages WHERE expires <= ?", (now,))
 
     def search_messages(self, room, text, limit=20):
         """The newest messages in `room` containing `text` (any case), as (id, sender, text, ts)."""

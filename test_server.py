@@ -367,6 +367,19 @@ class ChatTest(unittest.TestCase):
         history = tim.until("joined", room="lobby")["history"]
         self.assertEqual(next(m for m in history if m["id"] == poll["id"])["poll"]["votes"], [[], ["sue"]])
 
+    def test_disappearing_messages(self):
+        gonea, goneb = self.peer("gonea"), self.peer("goneb")
+        gonea.until("joined")
+        goneb.until("joined")
+        gonea.send(type="dm", to="goneb", text="bye soon", ttl=12345)  # not an offered time: kept forever
+        self.assertIsNone(goneb.until("dm", text="bye soon")["expires"])
+        gonea.send(type="dm", to="goneb", text="gone in 30", ttl=30)
+        msg = goneb.until("dm", text="gone in 30")
+        self.assertAlmostEqual(msg["expires"], msg["ts"] + 30)
+        self.server.db.query("UPDATE messages SET expires = ? WHERE id = ?", (time.time() - 1, msg["id"]))  # time's up
+        self.assertEqual(gonea.until("deleted")["id"], msg["id"])
+        self.assertIsNone(self.server.db.get_message(msg["id"]))
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

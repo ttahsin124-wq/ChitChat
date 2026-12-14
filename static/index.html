@@ -719,6 +719,23 @@
       text-transform: none
     }
 
+    #ttlPick {
+      background: transparent;
+      color: var(--muted);
+      border: 0;
+      font: 12px var(--mono);
+      cursor: pointer
+    }
+
+    #ttlPick option {
+      background: var(--chip);
+      color: var(--text)
+    }
+
+    #ttlPick.on {
+      color: var(--accent)
+    }
+
     #foundList {
       list-style: none;
       max-height: 160px;
@@ -1390,6 +1407,10 @@
           <input type="file" id="fileInput" hidden>
           <button type="button" id="pollBtn" aria-label="Start a poll">📊</button>
           <button type="button" id="voiceBtn" aria-label="Record a voice message">🎤</button>
+          <select id="ttlPick" aria-label="Disappearing messages: delete what I send after">
+            <option value="">⏱ off</option><option value="30">⏱ 30 s</option><option value="300">⏱ 5 min</option>
+            <option value="3600">⏱ 1 h</option><option value="86400">⏱ 1 day</option>
+          </select>
         </form>
       </div>
     </section>
@@ -1816,7 +1837,7 @@
       });
       const bar = $('uploadBar');
       bar.hidden = false;
-      await send({ type: 'file_start', name: file.name, mime: file.type, size: file.size, to: dmWith, reply_to: replyingTo });
+      await send({ type: 'file_start', name: file.name, mime: file.type, size: file.size, to: dmWith, reply_to: replyingTo, ttl: ttl() });
       stopReply();
       for (let start = 0; start < data.length; start += CHUNK) {
         bar.textContent = `sending ${file.name}… ${Math.round(100 * start / data.length)}%`;
@@ -2279,6 +2300,8 @@
       li.append(avatar(m.from), el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
       const secret = m.type === 'dm' && m.text.startsWith('e2e:');
       if (secret) li.append(Object.assign(el('span', 'time', '🔒'), { title: 'End-to-end encrypted: the server only saw scrambled text' }));
+      if (m.expires) li.append(Object.assign(el('span', 'time', '⏱ ' + left(m.expires)),
+        { title: `Disappears at ${new Date(m.expires * 1000).toLocaleString()}` }));
       if (m.type === 'dm' && m.from === me) { // private message I sent: ✓ sent, ✓✓ read
         const tick = el('span', 'tick' + (m.seen ? ' read' : ''), m.seen ? '✓✓' : '✓');
         tick.title = m.seen ? 'Read' : 'Sent';
@@ -2337,6 +2360,14 @@
     }
 
     const react = (id, emoji) => send({ type: 'react', id, emoji });
+    const left = ts => { // time until a disappearing message goes: "25 s", "4 min", "1 h"
+      const s = Math.max(0, ts - Date.now() / 1000);
+      return s < 60 ? `${Math.ceil(s)} s` : s < 3600 ? `${Math.ceil(s / 60)} min` : s < 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
+    };
+
+    // ---- disappearing messages: the ⏱ pick applies to everything I send until I change it ----
+    const ttl = () => Number($('ttlPick').value) || undefined;
+    $('ttlPick').onchange = () => $('ttlPick').classList.toggle('on', !!ttl());
 
     // ---- voice calls (WebRTC): audio goes straight between the two browsers; the chat server only passes on
     // the setup messages: offer -> answer, then each side's network candidates (ICE), and hang up ----
@@ -2660,7 +2691,7 @@
       stopEdit(); stopReply();
       const body = to ? await encryptFor(to, text) : text; // private chats: scrambled before it leaves this tab
       if (id) send({ type: 'edit', id, text: body });
-      else send(to ? { type: 'dm', to, text: body, reply_to } : { type: 'msg', text, reply_to });
+      else send(to ? { type: 'dm', to, text: body, reply_to, ttl: ttl() } : { type: 'msg', text, reply_to, ttl: ttl() });
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();
