@@ -28,6 +28,7 @@ class Database:
         self.add_column("users", "last_seen REAL")  # when they last went offline
         self.add_column("users", "color TEXT")  # avatar color they picked (NULL = one picked from their name)
         self.add_column("users", "picture BLOB")  # profile picture: a small JPEG (NULL = colored letter instead)
+        self.add_column("users", "pubkey TEXT")  # public key for end-to-end encrypted private chats (base64)
         self.query("""CREATE TABLE IF NOT EXISTS blocks (
                           user    TEXT NOT NULL,
                           blocked TEXT NOT NULL,
@@ -170,6 +171,13 @@ class Database:
     def colors(self):
         """{name: color} of everyone who picked an avatar color."""
         return dict(self.query("SELECT name, color FROM users WHERE color IS NOT NULL"))
+
+    def set_pubkey(self, name, key):
+        self.query("UPDATE users SET pubkey = ? WHERE name = ?", (key, name))
+
+    def pubkey(self, name):
+        rows = self.query("SELECT pubkey FROM users WHERE name = ?", (name,))
+        return rows[0][0] if rows else None
 
     def set_picture(self, name, jpeg):
         self.query("UPDATE users SET picture = ? WHERE name = ?", (jpeg, name))

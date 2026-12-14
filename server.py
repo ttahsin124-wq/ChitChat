@@ -32,6 +32,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"leave"}  (leave the private room or group I'm in for good)
                      {"type":"color","color":one of COLORS}  /  {"type":"block","user":..,"on":true|false}
                      {"type":"picture","data":<base64 JPEG, or "" to remove>}  (profile picture)
+                     {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
+                     then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
                      | presence (someone came online / went offline, with last_seen) | read (by: who read my private messages)
                      | account (ok, text, maybe a new recovery code: answers change_password / new_code)
@@ -72,6 +74,7 @@ MAX_LINE = 65536  # bytes per line; a longer line disconnects the client
 MAX_FILE = 2 * 1024 * 1024  # biggest file people can share (2 MB)
 CHUNK = 48_000  # files travel as base64 text in pieces this long, each one JSON line under MAX_LINE
 COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3ccfcf", "#ff6b6b")  # avatar colors
+PUBKEY_RE = re.compile(r"[A-Za-z0-9+/]{80,120}={0,2}")  # a raw P-256 public key is 65 bytes = 88 base64 characters
 MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
@@ -96,6 +99,13 @@ def read(lines, me=None):
 def as_int(value):
     """A message id from the client, or None if it isn't a whole number."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def clip(text, private):
+    """A message's text, cut to 500 characters. Encrypted private texts ("e2e:" + base64) are longer
+    than what they say, so they may use up to 4000 (500 characters of text, encrypted, fit)."""
+    text = text.strip()
+    return text[:4000] if private and text.startswith("e2e:") else text[:500]
 
 
 def dm_key(a, b):
@@ -255,6 +265,12 @@ class ChatServer:
                     self.leave(me)
                 elif msg.get("type") == "color":
                     self.set_color(me, str(msg.get("color", "")))
+                elif msg.get("type") == "pubkey":
+                    key = str(msg.get("key", ""))
+                    if PUBKEY_RE.fullmatch(key):
+                        self.db.set_pubkey(me.name, key)
+                    else:
+                        me.send(type="error", text="That encryption key isn't valid")
                 elif msg.get("type") == "picture":
                     self.set_picture(me, str(msg.get("data", "")))
                 elif msg.get("type") == "block":
@@ -458,7 +474,7 @@ class ChatServer:
 
     def direct(self, me, to, text, reply_to=None, upload=None, poll=None):
         """Private message: saved, then sent only to the two people in the conversation."""
-        text, to = text.strip()[:500], self.db.find_name(to)
+        text, to = clip(text, True), self.db.find_name(to)
         if not to:
             return me.send(type="error", text="No such user")
         if not text or to == me.name:
@@ -486,7 +502,7 @@ class ChatServer:
             return me.send(type="error", text="No such user")
         key = dm_key(me.name, other)
         history = [{"type": "dm", "to": other if m["from"] == me.name else me.name, **m} for m in self.load(key)]
-        me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other),
+        me.send(type="dm_history", **{"with": other, "messages": history}, **self.presence(other), key=self.db.pubkey(other),
                 pinned=self.quote(key, self.db.pinned(key)))
         self.mark_read(me, other)  # opening the chat means I've now seen their messages
 
@@ -671,8 +687,8 @@ class ChatServer:
             c.send(type="muted", room=room, muted=muted)
 
     def edit(self, me, msg_id, text):
-        text = text.strip()[:500]
         key = self.own_message(me, msg_id)
+        text = clip(text, bool(key) and key.startswith("dm:"))
         if key and text:
             self.db.edit_message(msg_id, text)
             for c in self.audience(key):
@@ -759,6 +775,8 @@ class ChatServer:
         if not found or not self.can_see(me, found[0]):
             return me.send(type="error", text="No such message")
         _, sender, text, file_id = found
+        if text.startswith("e2e:"):  # only the two people in that chat hold the key
+            return me.send(type="error", text="Encrypted messages can't be forwarded")
         upload = None
         if file_id:  # a copy of the file, so deleting the original doesn't break the forwarded one
             info = self.db.file_info(file_id)

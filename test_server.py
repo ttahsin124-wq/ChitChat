@@ -553,6 +553,25 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(cola.until("colors")["colors"], {"cola": "#5fd69a"})
         self.assertEqual(self.peer("colb").until("colors")["colors"].get("cola"), "#5fd69a")  # sent at sign-in
 
+    def test_encrypted_private_messages(self):
+        eve, fox = self.peer("eve"), self.peer("fox")
+        for p in (eve, fox):
+            p.until("joined")
+        fox.send(type="pubkey", key="not a key")
+        self.assertEqual(fox.until("error")["text"], "That encryption key isn't valid")
+        key = base64.b64encode(b"\x04" + bytes(64)).decode()  # the shape of a raw P-256 public key
+        fox.send(type="pubkey", key=key)
+        eve.send(type="dm_open", **{"with": "fox"})
+        self.assertEqual(eve.until("dm_history")["key"], key)  # eve can now encrypt for fox
+        secret = "e2e:" + "A" * 2000  # longer than 500: encrypted text is allowed to be
+        eve.send(type="dm", to="fox", text=secret)
+        msg = fox.until("dm")
+        self.assertEqual(msg["text"], secret)  # the server passes it on untouched
+        eve.send(type="msg", text="e2e:" + "B" * 600)  # rooms aren't encrypted: still cut to 500
+        self.assertEqual(len(eve.until("msg")["text"]), 500)
+        eve.send(type="forward", id=msg["id"], to="#lobby")
+        self.assertEqual(eve.until("error")["text"], "Encrypted messages can't be forwarded")
+
     def test_profile_pictures(self):
         pic, vid = self.peer("pic"), self.peer("vid")
         for p in (pic, vid):

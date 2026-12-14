@@ -1407,6 +1407,7 @@
         $('codeView').hidden = false;
       } else showChat();
       connect();
+      setupKeys();
     };
     addEventListener('pagehide', () => sid && navigator.sendBeacon('/logout?sid=' + sid));
 
@@ -1534,7 +1535,7 @@
         } else if (m.from !== me) { unread.add(other); renderUsers(); } // (my own copy of a forward isn't news)
         if (m.from !== me) fx.burst(.5);
         notify(m);
-      } else if (m.type === 'dm_history' && m.with === dmWith) {
+      } else if (m.type === 'dm_history' && (peerKeys[m.with] = m.key, m.with === dmWith)) { // keep their key either way
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
         seen[m.with] = m; drawStatus();
@@ -1558,7 +1559,11 @@
           const entry = roomLog.find(e => e.id === m.id);
           if (entry) Object.assign(entry, { text: m.text, edited: true });
           const text = li?.querySelector('.text'); // file messages have no text line
-          if (text) { fillText(text, m.text); li.querySelector('.edited').textContent = 'edited'; }
+          if (text) {
+            li.querySelector('.edited').textContent = 'edited';
+            if (m.text.startsWith('e2e:')) decryptFrom(dmWith, m.text).then(t => fillText(text, t ?? "🔒 can't decrypt"));
+            else fillText(text, m.text);
+          }
         } else {
           roomLog = roomLog.filter(e => e.id !== m.id);
           if (li) li.remove();
@@ -1662,7 +1667,11 @@
       }
       const p = seen[dmWith];
       $('status').hidden = false;
-      $('status').textContent = !p ? '' : p.online ? '● online' : p.last_seen ? `last seen ${ago(p.last_seen)}` : 'offline';
+      const where = !p ? '' : p.online ? '● online' : p.last_seen ? `last seen ${ago(p.last_seen)}` : 'offline';
+      const lock = !E2E ? 'not encrypted: this page needs https:// or localhost'
+        : sharedKey(dmWith) ? '🔒 end-to-end encrypted (files and polls are not)'
+          : dmWith in peerKeys ? `not encrypted: ${dmWith} hasn't signed in since encryption was added` : '';
+      $('status').textContent = [where, lock].filter(Boolean).join(' · ');
     }
     setInterval(drawStatus, 30000); // keeps "5 min ago" up to date
 
@@ -1872,7 +1881,7 @@
     function drawPin() {
       const p = pins[viewKey()];
       $('pinBar').hidden = !p;
-      $('pinBar').textContent = p ? `📌 ${p.from}: ${p.text}` : '';
+      $('pinBar').textContent = p ? `📌 ${p.from}: ${masked(p.text)}` : '';
       document.querySelectorAll('[data-pin]').forEach(t => t.textContent = Number(t.dataset.pin) === p?.id ? 'unpin' : 'pin');
     }
     $('pinBar').onclick = () => jumpTo(pins[viewKey()]?.id);
@@ -1908,8 +1917,9 @@
     $('findMsgInput').addEventListener('keydown', e => { if (e.key === 'Escape') closeFind(); });
     function showFound(m) {
       if (m.q !== $('findMsgInput').value.trim()) return; // an older answer arrived after newer typing
-      if (!m.results.length) return $('foundList').replaceChildren(el('li', 'hint', 'nothing found'));
-      $('foundList').replaceChildren(...m.results.map(r => {
+      const results = m.results.filter(r => !r.text.startsWith('e2e:')); // the server can't read encrypted ones
+      if (!results.length) return $('foundList').replaceChildren(el('li', 'hint', dmWith && E2E ? 'nothing found (encrypted messages can only be read here, not searched on the server)' : 'nothing found'));
+      $('foundList').replaceChildren(...results.map(r => {
         const when = new Date(r.ts * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
         const item = el('button', '', `${r.from} · ${when} — ${r.text}`);
         item.type = 'button';
@@ -2179,6 +2189,8 @@
       li.dataset.id = m.id; // lets "edited" / "deleted" / "reactions" events find this line later
       const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       li.append(avatar(m.from), el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
+      const secret = m.type === 'dm' && m.text.startsWith('e2e:');
+      if (secret) li.append(Object.assign(el('span', 'time', '🔒'), { title: 'End-to-end encrypted: the server only saw scrambled text' }));
       if (m.type === 'dm' && m.from === me) { // private message I sent: ✓ sent, ✓✓ read
         const tick = el('span', 'tick' + (m.seen ? ' read' : ''), m.seen ? '✓✓' : '✓');
         tick.title = m.seen ? 'Read' : 'Sent';
@@ -2191,10 +2203,10 @@
       palette.append(...REACTIONS.map(emoji => tool(emoji, () => { palette.hidden = true; react(m.id, emoji); })));
       tools.append(tool('reply', () => startReply({ ...m, text: li.querySelector('.text')?.textContent ?? m.text })),
         tool('react', () => palette.hidden = !palette.hidden),
-        tool('forward', () => {
+        ...secret ? [] : [tool('forward', () => { // an encrypted message only makes sense to these two people
           const to = prompt("Forward to: a person's name, or #room")?.trim();
           if (to) { send({ type: 'forward', id: m.id, to }); note(`Forwarded to ${to}`); }
-        }));
+        })]);
       if (canPin(m)) {
         const pinTool = tool(pins[viewKey()]?.id === m.id ? 'unpin' : 'pin', () => send({ type: 'pin', id: m.id }));
         pinTool.dataset.pin = m.id; // lets the label follow pin changes
@@ -2213,12 +2225,18 @@
       }
       li.append(tools);
       if (m.reply) { // the message this one answers; click to jump to it
-        const quote = el('button', 'quote', `↳ ${m.reply.from}: ${m.reply.text}`);
+        const quote = el('button', 'quote', `↳ ${m.reply.from}: ${masked(m.reply.text)}`);
         quote.type = 'button';
         quote.onclick = () => jumpTo(m.reply.id);
         li.append(quote);
       }
       if (m.file) showFile(li, m.file);
+      else if (secret) {
+        const span = el('span', 'text', '🔒 decrypting…');
+        li.append(span);
+        decryptFrom(m.from === me ? m.to : m.from, m.text)
+          .then(text => text == null ? span.textContent = "🔒 can't decrypt in this browser (its key is elsewhere)" : fillText(span, text));
+      }
       else li.append(fillText(el('span', 'text'), (m.poll ? '📊 ' : '') + m.text));
       if (m.poll) {
         li.poll = { options: m.poll.options, votes: m.poll.votes.map(v => [...v]) };
@@ -2231,6 +2249,52 @@
     }
 
     const react = (id, emoji) => send({ type: 'react', id, emoji });
+
+    // ---- end-to-end encryption for private chats ----
+    // Each browser makes an ECDH (P-256) key pair and keeps the private half in localStorage; the server only gets
+    // the public half. Two people's keys give both of them the same AES-GCM key, so the server stores scrambled text.
+    const E2E = !!crypto.subtle; // browsers only offer it on https:// or localhost
+    let myPrivate = null;
+    const peerKeys = {}, sharedKeys = new Map(); // name -> their public key; "name|key" -> our AES key (a promise)
+    const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+    const unb64 = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+    const masked = text => text.startsWith('e2e:') ? '🔒 encrypted message' : text; // quotes and pins: the server cut it short
+    async function setupKeys() {
+      if (!E2E) return;
+      const slot = `chitchat-key:${me.toLowerCase()}`;
+      let saved = JSON.parse(localStorage.getItem(slot) || 'null');
+      if (!saved) {
+        const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+        saved = { priv: await crypto.subtle.exportKey('jwk', pair.privateKey), pub: b64(await crypto.subtle.exportKey('raw', pair.publicKey)) };
+        localStorage.setItem(slot, JSON.stringify(saved));
+      }
+      myPrivate = await crypto.subtle.importKey('jwk', saved.priv, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']);
+      send({ type: 'pubkey', key: saved.pub });
+      drawStatus();
+    }
+    function sharedKey(name) {
+      const pub = peerKeys[name];
+      if (!myPrivate || !pub) return null;
+      const id = `${name}|${pub}`;
+      if (!sharedKeys.has(id)) sharedKeys.set(id, crypto.subtle.importKey('raw', unb64(pub), { name: 'ECDH', namedCurve: 'P-256' }, false, [])
+        .then(theirs => crypto.subtle.deriveKey({ name: 'ECDH', public: theirs }, myPrivate, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])));
+      return sharedKeys.get(id);
+    }
+    async function encryptFor(name, text) {
+      const key = sharedKey(name);
+      if (!key) return text; // they have no key yet: plain text, and the status line says so
+      const iv = crypto.getRandomValues(new Uint8Array(12)); // a fresh random IV for every message
+      const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await key, new TextEncoder().encode(text)));
+      return 'e2e:' + b64([...iv, ...data]);
+    }
+    async function decryptFrom(name, text) { // null when this browser doesn't hold the key it was made with
+      try {
+        const raw = unb64(text.slice(4));
+        return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, await sharedKey(name), raw.slice(12)));
+      } catch {
+        return null;
+      }
+    }
 
     // ---- links in messages: web addresses become clickable; everything else stays plain text ----
     function fillText(span, text) {
@@ -2338,15 +2402,15 @@
       }));
     }
 
-    $('sendForm').onsubmit = e => {
+    $('sendForm').onsubmit = async e => {
       e.preventDefault();
-      const text = $('msgInput').value.trim();
+      const text = $('msgInput').value.trim(), to = dmWith, id = editingId, reply_to = replyingTo;
       $('msgInput').value = '';
       if (!text) return;
-      if (editingId) { send({ type: 'edit', id: editingId, text }); stopEdit(); return; }
-      const reply_to = replyingTo;
-      stopReply();
-      send(dmWith ? { type: 'dm', to: dmWith, text, reply_to } : { type: 'msg', text, reply_to });
+      stopEdit(); stopReply();
+      const body = to ? await encryptFor(to, text) : text; // private chats: scrambled before it leaves this tab
+      if (id) send({ type: 'edit', id, text: body });
+      else send(to ? { type: 'dm', to, text: body, reply_to } : { type: 'msg', text, reply_to });
     };
     $('newRoom').onsubmit = e => {
       e.preventDefault();
