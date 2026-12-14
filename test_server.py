@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
+import loadtest
 from server import HERE, ChatServer
 
 TLS = ssl.create_default_context(cafile=HERE / "cert.pem")
@@ -580,6 +581,12 @@ class ChatTest(unittest.TestCase):
         blkb.until("blocked", names=[])
         blka.send(type="dm", to="blkb", text="hi again")
         blkb.until("dm", text="hi again")
+
+    def test_load_test_counts_every_delivery(self):
+        r = loadtest.run(self.server.port, clients=3, messages=2, interval=1.2, prefix="ltbot", log=lambda *a: None)
+        self.assertEqual((r["sent"], r["delivered"], r["expected"]), (6, 18, 18))  # 3 bots x 2 messages, each seen by 3
+        self.assertEqual(r["errors"], [])
+        self.assertTrue(0 < r["min"] <= r["p50"] <= r["max"])
 
     def test_ping_echoes_its_time(self):
         pip = self.peer("pip")
