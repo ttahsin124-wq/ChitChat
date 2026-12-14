@@ -1494,6 +1494,7 @@
       $('loginError').textContent = '';
       $('authSubmit').disabled = true;
       audio ??= new AudioContext(); // made during this click, so the ding is allowed later
+      if (window.Notification?.permission === 'default') Notification.requestPermission(); // asked once, for desktop notifications
       let code;
       try {
         ({ sid, name: me, recovery_code: code } = await post('/login', {
@@ -1730,6 +1731,15 @@
       if (document.hidden) document.title = `(${++away}) ${TITLE}`;
       // ding when you can't see it: tab in the background, or a private message from someone not on screen
       if (document.hidden || (m.type === 'dm' && dmWith !== m.from)) ding();
+      const body = m.file ? `📎 ${m.file.name}` : m.text.startsWith('e2e:') ? '🔒 encrypted message' : m.text;
+      if (m.type === 'dm') desktop(`${m.from} (private)`, body, () => openDm(m.from));
+      else desktop(`${m.from} in #${m.room}`, body);
+    }
+    // desktop notification: only while this window isn't the one you're looking at (minimized, another tab or app)
+    function desktop(title, body, open) {
+      if (!('Notification' in window) || Notification.permission !== 'granted' || document.hasFocus()) return;
+      const n = new Notification(title, { body: body.slice(0, 120), tag: 'chitchat-' + title });
+      n.onclick = () => { focus(); open?.(); n.close(); };
     }
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) { away = 0; document.title = TITLE; }
