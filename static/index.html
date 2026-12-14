@@ -277,6 +277,85 @@
       max-height: 92vh
     }
 
+    /* call screen: who is calling (or being called), with a ring pulsing around their avatar */
+    #callScreen {
+      position: fixed;
+      inset: 0;
+      z-index: 19; /* under the custom cursor (20) */
+      display: grid;
+      place-items: center;
+      background: rgba(0, 0, 0, .72);
+      backdrop-filter: blur(6px)
+    }
+
+    #callScreen .callCard {
+      min-width: 260px;
+      padding: 36px 44px 30px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--chip);
+      color: var(--text);
+      text-align: center
+    }
+
+    #callScreen .avatar {
+      width: 96px;
+      height: 96px;
+      margin: 0 0 18px;
+      font-size: 38px;
+      animation: calling 1.6s ease-out infinite
+    }
+
+    @keyframes calling {
+      from { box-shadow: 0 0 0 0 rgba(170, 136, 255, .6) }
+      to { box-shadow: 0 0 0 28px rgba(170, 136, 255, 0) }
+    }
+
+    #callWho {
+      font-size: 20px;
+      font-weight: 500
+    }
+
+    #callState {
+      margin: 6px 0 26px;
+      color: var(--muted)
+    }
+
+    .callBtns {
+      display: flex;
+      gap: 34px;
+      justify-content: center
+    }
+
+    .callBtns label {
+      display: grid;
+      gap: 8px;
+      justify-items: center;
+      color: var(--muted);
+      font-size: 11px
+    }
+
+    .callBtns button {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      color: #fff;
+      font-size: 22px;
+      transition: transform .15s
+    }
+
+    .callBtns button:hover {
+      transform: scale(1.08)
+    }
+
+    #answerBtn {
+      background: #1f9d55
+    }
+
+    #declineBtn {
+      background: #d64545
+    }
+
     .typing {
       color: var(--muted);
       font-size: 11px;
@@ -2265,14 +2344,56 @@
     let call = null; // { peer, pc, stream, ready, queued, timer }
     const earlyIce = {}; // caller -> network candidates that arrived while "Answer?" was still on screen
     const signal = (to, data) => send({ type: 'call', to, data });
+    let incoming = null; // { from, sdp, timeout } while the "is calling you" screen is up
+    function tone(freq, at, len, vol) { // one soft beep, made by the browser like ding()
+      const osc = audio.createOscillator(), gain = audio.createGain();
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(vol, at);
+      gain.gain.exponentialRampToValueAtTime(.001, at + len);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(at);
+      osc.stop(at + len);
+    }
+    let ringTimer = null;
+    function ring(isIncoming) { // incoming: "ting ting" every 2 s; outgoing: a low ringback every 3 s
+      stopRing();
+      if (!audio) return;
+      audio.resume();
+      const once = () => {
+        const t = audio.currentTime;
+        if (isIncoming) [0, .16, .55, .71].forEach((d, i) => tone(i % 2 ? 1320 : 988, t + d, .15, .12));
+        else tone(440, t, 1.1, .05);
+      };
+      once();
+      ringTimer = setInterval(once, isIncoming ? 2000 : 3000);
+    }
+    const stopRing = () => clearInterval(ringTimer);
+    function showScreen(peer, state, isIncoming) {
+      $('callFace').replaceChildren(avatar(peer));
+      $('callWho').textContent = peer;
+      $('callState').textContent = state;
+      $('answerWrap').hidden = !isIncoming;
+      $('declineText').textContent = isIncoming ? 'decline' : 'hang up';
+      $('callScreen').hidden = false;
+      (isIncoming ? $('answerBtn') : $('declineBtn')).focus();
+    }
+    function hideScreen() {
+      $('callScreen').hidden = true;
+      stopRing();
+    }
     async function openLine(peer) { // microphone + a peer connection that reports its own progress
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const pc = new RTCPeerConnection({ iceServers: [] });
       stream.getTracks().forEach(t => pc.addTrack(t, stream));
       pc.onicecandidate = e => e.candidate && signal(peer, { kind: 'ice', candidate: e.candidate.toJSON() });
-      pc.ontrack = e => $('callAudio').srcObject = e.streams[0];
+      pc.ontrack = e => {
+        $('callAudio').srcObject = e.streams[0];
+        $('callAudio').play().catch(() => note('Click anywhere on the page to hear the call', true));
+      };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected' && call && !call.timer) {
+          hideScreen();
+          $('callBar').hidden = false;
           const start = Date.now();
           const tick = () => $('callText').textContent = `📞 on a call with ${peer} · ${pad(Math.floor((Date.now() - start) / 60000))}:${pad(Math.floor((Date.now() - start) / 1000) % 60)}`;
           tick();
@@ -2283,10 +2404,6 @@
       call = { peer, pc, stream, ready: false, queued: earlyIce[peer] || [], timer: null };
       delete earlyIce[peer];
       return pc;
-    }
-    function showCall(text) {
-      $('callText').textContent = text;
-      $('callBar').hidden = false;
     }
     async function ready() { // the other side's description is in: network candidates that came early can go in now
       call.ready = true;
@@ -2301,6 +2418,7 @@
       call = null;
       $('callAudio').srcObject = null;
       $('callBar').hidden = true;
+      hideScreen();
       if (reason) note(reason);
     }
     $('callBtn').onclick = async () => {
@@ -2308,7 +2426,8 @@
       const peer = dmWith;
       try {
         const pc = await openLine(peer);
-        showCall(`📞 calling ${peer}…`);
+        showScreen(peer, 'calling…', false);
+        ring(false);
         await pc.setLocalDescription(await pc.createOffer());
         signal(peer, { kind: 'offer', sdp: pc.localDescription.sdp });
       } catch {
@@ -2319,29 +2438,28 @@
     $('hangupBtn').onclick = () => {
       if (call) signal(call.peer, { kind: 'hangup' });
       endCall('Call ended');
+      hideScreen(); // also when hanging up before the line was open
     };
     async function onCall(from, data) {
       if (data.kind === 'ice' && call?.peer !== from) return (earlyIce[from] ||= []).push(data.candidate);
       if (data.kind === 'offer') {
-        if (call) return signal(from, { kind: 'busy' });
+        if (call || incoming) return signal(from, { kind: 'busy' });
         earlyIce[from] = [];
-        if (!confirm(`📞 ${from} is calling you. Answer?`)) return signal(from, { kind: 'decline' });
-        try {
-          const pc = await openLine(from);
-          showCall(`📞 connecting to ${from}…`);
-          await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
-          await ready();
-          await pc.setLocalDescription(await pc.createAnswer());
-          signal(from, { kind: 'answer', sdp: pc.localDescription.sdp });
-        } catch {
-          endCall();
-          signal(from, { kind: 'decline' });
-          note('No microphone: allow it for this page in the browser', true);
-        }
+        incoming = { from, sdp: data.sdp, timeout: setTimeout(() => decline(`Missed call from ${from}`), 30000) };
+        showScreen(from, 'is calling you…', true);
+        ring(true);
         return;
+      }
+      if (incoming?.from === from && data.kind === 'hangup') { // they gave up before I answered
+        clearTimeout(incoming.timeout);
+        incoming = null;
+        hideScreen();
+        return note(`Missed call from ${from}`);
       }
       if (!call || call.peer !== from) return; // about a call that already ended
       if (data.kind === 'answer') {
+        $('callState').textContent = 'connecting…';
+        stopRing();
         await call.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
         await ready();
       } else if (data.kind === 'ice') {
@@ -2351,6 +2469,36 @@
         endCall({ hangup: `${from} hung up`, decline: `${from} didn't answer`, busy: `${from} is on another call` }[data.kind] || 'Call ended');
       }
     }
+    function decline(reason) {
+      clearTimeout(incoming.timeout);
+      signal(incoming.from, { kind: 'decline' });
+      delete earlyIce[incoming.from];
+      incoming = null;
+      hideScreen();
+      if (reason) note(reason);
+    }
+    $('declineBtn').onclick = () => incoming ? decline() : $('hangupBtn').onclick();
+    $('answerBtn').onclick = async () => {
+      const { from, sdp, timeout } = incoming;
+      clearTimeout(timeout);
+      incoming = null;
+      stopRing();
+      $('callState').textContent = 'connecting…';
+      $('answerWrap').hidden = true;
+      $('declineText').textContent = 'hang up';
+      try {
+        const pc = await openLine(from);
+        await pc.setRemoteDescription({ type: 'offer', sdp });
+        await ready();
+        await pc.setLocalDescription(await pc.createAnswer());
+        signal(from, { kind: 'answer', sdp: pc.localDescription.sdp });
+      } catch {
+        endCall();
+        hideScreen();
+        signal(from, { kind: 'decline' });
+        note('No microphone: allow it for this page in the browser', true);
+      }
+    };
 
     // ---- end-to-end encryption for private chats ----
     // Each browser makes an ECDH (P-256) key pair and keeps the private half in localStorage; the server only gets
@@ -2806,6 +2954,17 @@
     }
   </script>
   <div id="lightbox" hidden><img alt=""></div>
+  <div id="callScreen" hidden role="dialog" aria-modal="true" aria-labelledby="callWho" aria-describedby="callState">
+    <div class="callCard">
+      <span id="callFace"></span>
+      <h2 id="callWho"></h2>
+      <p id="callState"></p>
+      <div class="callBtns">
+        <label id="answerWrap"><button type="button" id="answerBtn">📞</button>answer</label>
+        <label><button type="button" id="declineBtn">✕</button><span id="declineText">decline</span></label>
+      </div>
+    </div>
+  </div>
 </body>
 
 </html>
