@@ -32,6 +32,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"leave"}  (leave the private room or group I'm in for good)
                      {"type":"color","color":one of COLORS}  /  {"type":"block","user":..,"on":true|false}
                      {"type":"picture","data":<base64 JPEG, or "" to remove>}  (profile picture)
+                     {"type":"call","to":..,"data":{..}}  (voice call setup: passed to that person as-is)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -42,7 +43,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | poll (id, votes: a list of names per option) | pong (t, echoed from ping)
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
                      | unread (room: a new message in a room I'm not in) | colors ({name: color}) | blocked (names)
-                     | pictures ({name: base64 JPEG, or null once removed})
+                     | pictures ({name: base64 JPEG, or null once removed}) | call (from, data)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -265,6 +266,8 @@ class ChatServer:
                     self.leave(me)
                 elif msg.get("type") == "color":
                     self.set_color(me, str(msg.get("color", "")))
+                elif msg.get("type") == "call":
+                    self.relay_call(me, str(msg.get("to", "")), msg.get("data"))
                 elif msg.get("type") == "pubkey":
                     key = str(msg.get("key", ""))
                     if PUBKEY_RE.fullmatch(key):
@@ -811,6 +814,23 @@ class ChatServer:
             everyone = list(self.clients)
         for c in everyone:
             c.send(type="colors", colors={me.name: color})
+
+    def relay_call(self, me, to, data):
+        """Voice calls are WebRTC: the browsers talk to each other directly, and the server only passes on
+        the setup messages (offer, answer, network candidates, hang up) between the two of them."""
+        to = self.db.find_name(to)
+        if not isinstance(data, dict) or len(json.dumps(data)) > 16_000:
+            return me.send(type="error", text="That call message isn't valid")
+        if not to or to == me.name:
+            return me.send(type="error", text="No such user")
+        if self.db.is_blocked(to, me.name):
+            return me.send(type="error", text=f"{to} isn't accepting calls from you")
+        with self.lock:
+            targets = [c for c in self.clients if c.name == to]
+        if not targets:
+            return me.send(type="error", text=f"{to} is offline, so they can't take a call")
+        for c in targets:
+            c.send(type="call", data=data, **{"from": me.name})
 
     def set_picture(self, me, data):
         """Set (or with "" remove) my profile picture, and show it to everyone."""

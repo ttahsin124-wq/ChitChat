@@ -1288,8 +1288,12 @@
         </div>
         <p class="typing owner-links" id="chatLinks" hidden><!-- for everyone else: leave a group, block in a private chat -->
           <button type="button" class="link" id="leaveBtn">leave group</button>
+          <button type="button" class="link" id="callBtn">📞 call</button>
           <button type="button" class="link" id="blockBtn">block</button>
         </p>
+        <p class="typing owner-links" id="callBar" hidden role="status"><span id="callText"></span>
+          <button type="button" class="link" id="hangupBtn">hang up</button></p>
+        <audio id="callAudio" autoplay hidden></audio>
         <button type="button" id="pinBar" class="quote" hidden></button>
         <ol id="messages" aria-live="polite"></ol>
         <p id="editBar" class="typing" hidden>editing message · esc or <button type="button" class="link"
@@ -1492,6 +1496,8 @@
         }
         document.querySelectorAll('.avatar').forEach(paintAvatar);
         drawColorPick();
+      } else if (m.type === 'call') {
+        onCall(m.from, m.data);
       } else if (m.type === 'blocked') {
         blocked = new Set(m.names);
         drawStatus();
@@ -1650,7 +1656,8 @@
       const canLeave = !dmWith && roomOwner !== me && (privateRooms.has(current) || groupRooms.has(current));
       $('leaveBtn').hidden = !canLeave;
       $('leaveBtn').textContent = groupRooms.has(current) ? 'leave group' : 'leave room';
-      $('blockBtn').hidden = !dmWith;
+      $('blockBtn').hidden = $('callBtn').hidden = !dmWith;
+      if (dmWith) $('callBtn').textContent = `📞 call ${dmWith}`;
       if (dmWith) $('blockBtn').textContent = blocked.has(dmWith) ? `unblock ${dmWith}` : `block ${dmWith}`;
       $('chatLinks').hidden = !canLeave && !dmWith;
       $('inviteForm').hidden = !privateRooms.has(current) && !groupRooms.has(current); // public rooms need no invitations
@@ -2249,6 +2256,99 @@
     }
 
     const react = (id, emoji) => send({ type: 'react', id, emoji });
+
+    // ---- voice calls (WebRTC): audio goes straight between the two browsers; the chat server only passes on
+    // the setup messages: offer -> answer, then each side's network candidates (ICE), and hang up ----
+    // shortcut: no STUN/TURN server, so calls connect on the same computer or network (LAN); add one for the internet
+    let call = null; // { peer, pc, stream, ready, queued, timer }
+    const earlyIce = {}; // caller -> network candidates that arrived while "Answer?" was still on screen
+    const signal = (to, data) => send({ type: 'call', to, data });
+    async function openLine(peer) { // microphone + a peer connection that reports its own progress
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      stream.getTracks().forEach(t => pc.addTrack(t, stream));
+      pc.onicecandidate = e => e.candidate && signal(peer, { kind: 'ice', candidate: e.candidate.toJSON() });
+      pc.ontrack = e => $('callAudio').srcObject = e.streams[0];
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected' && call && !call.timer) {
+          const start = Date.now();
+          const tick = () => $('callText').textContent = `📞 on a call with ${peer} · ${pad(Math.floor((Date.now() - start) / 60000))}:${pad(Math.floor((Date.now() - start) / 1000) % 60)}`;
+          tick();
+          call.timer = setInterval(tick, 1000);
+        }
+        if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') endCall('The call dropped');
+      };
+      call = { peer, pc, stream, ready: false, queued: earlyIce[peer] || [], timer: null };
+      delete earlyIce[peer];
+      return pc;
+    }
+    function showCall(text) {
+      $('callText').textContent = text;
+      $('callBar').hidden = false;
+    }
+    async function ready() { // the other side's description is in: network candidates that came early can go in now
+      call.ready = true;
+      for (const c of call.queued) await call.pc.addIceCandidate(c);
+      call.queued = [];
+    }
+    function endCall(reason) {
+      if (!call) return;
+      clearInterval(call.timer);
+      call.stream.getTracks().forEach(t => t.stop()); // microphone off
+      call.pc.close();
+      call = null;
+      $('callAudio').srcObject = null;
+      $('callBar').hidden = true;
+      if (reason) note(reason);
+    }
+    $('callBtn').onclick = async () => {
+      if (call) return note('You are already on a call', true);
+      const peer = dmWith;
+      try {
+        const pc = await openLine(peer);
+        showCall(`📞 calling ${peer}…`);
+        await pc.setLocalDescription(await pc.createOffer());
+        signal(peer, { kind: 'offer', sdp: pc.localDescription.sdp });
+      } catch {
+        endCall();
+        note('No microphone: allow it for this page in the browser', true);
+      }
+    };
+    $('hangupBtn').onclick = () => {
+      if (call) signal(call.peer, { kind: 'hangup' });
+      endCall('Call ended');
+    };
+    async function onCall(from, data) {
+      if (data.kind === 'ice' && call?.peer !== from) return (earlyIce[from] ||= []).push(data.candidate);
+      if (data.kind === 'offer') {
+        if (call) return signal(from, { kind: 'busy' });
+        earlyIce[from] = [];
+        if (!confirm(`📞 ${from} is calling you. Answer?`)) return signal(from, { kind: 'decline' });
+        try {
+          const pc = await openLine(from);
+          showCall(`📞 connecting to ${from}…`);
+          await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+          await ready();
+          await pc.setLocalDescription(await pc.createAnswer());
+          signal(from, { kind: 'answer', sdp: pc.localDescription.sdp });
+        } catch {
+          endCall();
+          signal(from, { kind: 'decline' });
+          note('No microphone: allow it for this page in the browser', true);
+        }
+        return;
+      }
+      if (!call || call.peer !== from) return; // about a call that already ended
+      if (data.kind === 'answer') {
+        await call.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+        await ready();
+      } else if (data.kind === 'ice') {
+        if (call.ready) await call.pc.addIceCandidate(data.candidate);
+        else call.queued.push(data.candidate);
+      } else {
+        endCall({ hangup: `${from} hung up`, decline: `${from} didn't answer`, busy: `${from} is on another call` }[data.kind] || 'Call ended');
+      }
+    }
 
     // ---- end-to-end encryption for private chats ----
     // Each browser makes an ECDH (P-256) key pair and keeps the private half in localStorage; the server only gets

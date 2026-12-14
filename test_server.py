@@ -553,6 +553,21 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(cola.until("colors")["colors"], {"cola": "#5fd69a"})
         self.assertEqual(self.peer("colb").until("colors")["colors"].get("cola"), "#5fd69a")  # sent at sign-in
 
+    def test_call_setup_is_passed_on(self):
+        gia, hux = self.peer("gia"), self.peer("hux")
+        for p in (gia, hux):
+            p.until("joined")
+        gia.send(type="call", to="hux", data={"kind": "offer", "sdp": "v=0..."})
+        self.assertEqual(hux.until("call"), {"type": "call", "from": "gia", "data": {"kind": "offer", "sdp": "v=0..."}})
+        gia.send(type="call", to="hux", data="not an object")
+        self.assertEqual(gia.until("error")["text"], "That call message isn't valid")
+        gia.send(type="call", to="nobody-x", data={})
+        self.assertEqual(gia.until("error")["text"], "No such user")
+        hux.send(type="block", user="gia", on=True)
+        hux.until("blocked")
+        gia.send(type="call", to="hux", data={"kind": "offer"})
+        self.assertEqual(gia.until("error")["text"], "hux isn't accepting calls from you")
+
     def test_encrypted_private_messages(self):
         eve, fox = self.peer("eve"), self.peer("fox")
         for p in (eve, fox):
