@@ -5,14 +5,19 @@
 
 Browsers cannot open raw TCP sockets, so this bridge holds one real TCP connection per tab.
 Run:  python client.py [server_host] [server_port] [web_port]   then open http://127.0.0.1:8000
+GET /preview?sid=..&url=.. fetches a web page's title and description for a link preview (public sites only).
 Add --lan to let phones and laptops on the same Wi-Fi open it too: it then listens on every network
 card and serves HTTPS with cert.pem/key.pem, so passwords don't cross the Wi-Fi in plain text.
 """
+import ipaddress
 import json
 import secrets
 import socket
 import ssl
 import sys
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -33,6 +38,85 @@ def error(text):
     return json.dumps({"error": text}).encode()
 
 
+# ---- link previews: the bridge reads the page (the browser can't: other sites don't allow it) ----
+def public_url(url):
+    """True only for http(s) addresses whose host is on the public internet. Stops a message from making this
+    computer open pages on itself (127.0.0.1) or the home network (192.168..., a router's admin page...)."""
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return False
+    try:
+        found = socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except (OSError, ValueError):
+        return False
+    # shortcut: the name is looked up again when connecting, so a DNS answer that changes in between isn't caught;
+    # pin the checked address when connecting if this ever faces untrusted users
+    return all(ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in found)
+
+
+class SafeRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not public_url(newurl):  # a public page may not bounce us onto a private address
+            raise urllib.error.URLError("redirect to a private address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+FETCH = urllib.request.build_opener(SafeRedirects)
+
+
+class PageInfo(HTMLParser):
+    """Collects <title> and the <meta> tags sites fill in for link previews (Open Graph)."""
+
+    def __init__(self):
+        super().__init__()
+        self.meta, self.title, self.in_title = {}, "", False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "title":
+            self.in_title = True
+        elif tag == "meta" and a.get("content"):
+            self.meta.setdefault((a.get("property") or a.get("name") or "").lower(), a["content"])
+
+    def handle_endtag(self, tag):
+        self.in_title = self.in_title and tag != "title"
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+
+
+def parse_preview(html):
+    page = PageInfo()
+    page.feed(html)
+    title = (page.meta.get("og:title") or page.title).strip()
+    if not title:
+        return None
+    return {"title": " ".join(title.split())[:120], "site": page.meta.get("og:site_name", "")[:60],
+            "description": " ".join((page.meta.get("og:description") or page.meta.get("description") or "").split())[:240]}
+
+
+previews = {}  # url -> preview (or None), so each page is fetched once
+
+
+def link_preview(url):
+    if url in previews:
+        return previews[url]
+    if len(previews) > 500:
+        previews.clear()
+    info = None
+    if public_url(url):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "ChitChat-link-preview", "Accept": "text/html"})
+            with FETCH.open(req, timeout=6) as r:
+                if "html" in r.headers.get("Content-Type", ""):
+                    info = parse_preview(r.read(300_000).decode(r.headers.get_content_charset() or "utf-8", "replace"))
+        except (OSError, ValueError):  # unreachable, too slow, refused: no preview now, but try again next time
+            return None
+    previews[url] = info  # remembered: a real answer, or a page that has nothing to show
+    return info
+
+
 class Bridge(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # keep the console quiet
@@ -50,6 +134,15 @@ class Bridge(BaseHTTPRequestHandler):
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/events":
             self.events(parse_qs(url.query).get("sid", [""])[0])
+        elif url.path == "/preview":  # only for signed-in tabs, so other web pages can't use this bridge to fetch
+            q = parse_qs(url.query)
+            if q.get("sid", [""])[0] not in sessions:
+                return self.reply(404, error("unknown session"))
+            info = link_preview(q.get("url", [""])[0][:2000])
+            if info:
+                self.reply(200, json.dumps(info).encode())
+            else:
+                self.reply(204)
         else:
             self.reply(404, error("not found"))
 

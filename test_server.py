@@ -4,11 +4,13 @@ import json
 import os
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import loadtest
 from server import HERE, ChatServer
@@ -438,6 +440,18 @@ class ChatTest(unittest.TestCase):
         starc.until("joined")
         starc.send(type="star", id=msg["id"])  # someone else's private chat
         self.assertEqual(starc.until("error")["text"], "No such message")
+
+    def test_link_preview_reads_public_pages_only(self):
+        with mock.patch.object(sys, "argv", ["client.py"]):
+            import client
+        for url in ("http://127.0.0.1:8000/", "http://localhost/", "http://192.168.0.1/admin", "http://[::1]/",
+                    "file:///C:/Windows/win.ini", "ftp://example.com/", "javascript:alert(1)"):
+            self.assertFalse(client.public_url(url), url)
+        page = ('<html><head><title> Plain title </title><meta property="og:title" content="Big &amp; Bold">'
+                '<meta name="description" content="What it is\n about"></head></html>')
+        self.assertEqual(client.parse_preview(page), {"title": "Big & Bold", "site": "", "description": "What it is about"})
+        self.assertEqual(client.parse_preview("<title>Only a title</title>")["title"], "Only a title")
+        self.assertIsNone(client.parse_preview("<p>no title</p>"))
 
     def test_register_rules(self):
         self.peer("dave").until("welcome")
