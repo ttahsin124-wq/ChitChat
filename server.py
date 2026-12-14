@@ -35,6 +35,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"call","to":..,"data":{..}}  (voice call setup: passed to that person as-is)
                      msg, dm and file_start may add "ttl": one of TTLS seconds (a disappearing message)
                      {"type":"older","with"?,"before":id}  (50 more messages older than `before`, scrolling up)
+                     {"type":"seen","id":..}  (who has seen this room message)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -48,6 +49,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | pictures ({name: base64 JPEG, or null once removed}) | call (from, data)
                      | announce (text: typed by whoever runs the server, see CONSOLE below)
                      | mention (room, from, text: someone wrote @me in a room I'm not in) | older (key, messages)
+                     | seen_by (id, names) | saved (messages I saved, each with where: "#room" or a name)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -278,6 +280,8 @@ class ChatServer:
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
                 elif msg.get("type") == "older":
                     self.older(me, str(msg.get("with") or ""), as_int(msg.get("before")))
+                elif msg.get("type") == "seen":
+                    self.seen_by(me, as_int(msg.get("id")))
                 elif msg.get("type") == "pin":
                     self.pin(me, as_int(msg.get("id")))
                 elif msg.get("type") == "group":
@@ -575,6 +579,17 @@ class ChatServer:
             else:
                 m["room"] = key
         me.send(type="older", key=key, messages=messages)
+
+    def seen_by(self, me, msg_id):
+        """Who has seen a room message: everyone who was in the room after it was sent, or is in it now."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or found[0].startswith("dm:") or not self.can_see(me, found[0]):
+            return
+        room, sender = found[0], found[1]
+        with self.lock:
+            here = {c.name for c in self.clients if c.room == room}
+        names = sorted((set(self.db.readers(room, msg_id)) | here) - {sender}, key=str.lower)
+        me.send(type="seen_by", id=msg_id, names=names)
 
     # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----
     def file_start(self, me, msg):

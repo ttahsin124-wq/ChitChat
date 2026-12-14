@@ -733,6 +733,12 @@
       box-shadow: inset 2px 0 var(--accent)
     }
 
+    .seenby {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: none
+    }
+
     #ttlPick {
       background: transparent;
       color: var(--muted);
@@ -1669,6 +1675,10 @@
         desktop(`${m.from} mentioned you in #${m.room}`, m.text, () => join(m.room));
       } else if (m.type === 'older' && m.key === viewKey()) {
         gotOlder(m);
+      } else if (m.type === 'seen_by') {
+        const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
+        if (li) (li.querySelector('.seenby') || li.appendChild(el('p', 'seenby'))).textContent =
+          m.names.length ? `👁 seen by ${m.names.join(', ')}` : '👁 nobody has seen it yet';
       } else if (m.type === 'announce') {
         note('📢 Server: ' + m.text);
       } else if (m.type === 'presence') {
@@ -2350,6 +2360,7 @@
           const to = prompt("Forward to: a person's name, or #room")?.trim();
           if (to) { send({ type: 'forward', id: m.id, to }); note(`Forwarded to ${to}`); }
         })]);
+      if (m.type === 'msg' && m.from === me && groupRooms.has(current)) tools.append(tool('seen by', () => send({ type: 'seen', id: m.id })));
       if (canPin(m)) {
         const pinTool = tool(pins[viewKey()]?.id === m.id ? 'unpin' : 'pin', () => send({ type: 'pin', id: m.id }));
         pinTool.dataset.pin = m.id; // lets the label follow pin changes

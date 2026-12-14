@@ -308,6 +308,10 @@ class Database:
         """(id, room) of disappearing messages whose time is up."""
         return self.query("SELECT id, room FROM messages WHERE expires <= ?", (now,))
 
+    def readers(self, room, msg_id):
+        """People who have seen message `msg_id` of `room` (it was there when they last left or entered it)."""
+        return [u for (u,) in self.query("SELECT user FROM room_reads WHERE room = ? AND last_id >= ?", (room, msg_id))]
+
     def search_messages(self, room, text, limit=20):
         """The newest messages in `room` containing `text` (any case), as (id, sender, text, ts)."""
         return self.query("SELECT id, sender, text, ts FROM messages WHERE room = ? AND instr(lower(text), lower(?)) > 0 "

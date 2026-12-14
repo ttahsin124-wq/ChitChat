@@ -392,6 +392,23 @@ class ChatTest(unittest.TestCase):
         oldb.send(type="older", before=ids[0])  # oldb's room (lobby): only messages older than that id
         self.assertTrue(all(m["id"] < ids[0] for m in oldb.until("older")["messages"]))
 
+    def test_seen_by_in_a_group(self):
+        seena, seenb, seenc = self.peer("seena"), self.peer("seenb"), self.peer("seenc")
+        for p in (seena, seenb, seenc):
+            p.until("joined")
+        seena.send(type="group", name="seen-grp", members=["seenb", "seenc"])
+        seena.until("joined", room="seen-grp")
+        seena.send(type="msg", text="did you all see?")
+        sent = seena.until("msg", text="did you all see?")
+        seena.send(type="seen", id=sent["id"])
+        self.assertEqual(seena.until("seen_by")["names"], [])
+        seenb.send(type="join", room="seen-grp")
+        seenb.until("joined", room="seen-grp")
+        seena.send(type="seen", id=sent["id"])
+        self.assertEqual(seena.until("seen_by")["names"], ["seenb"])
+        seenc.send(type="seen", id=sent["id"])  # not in the group's room, but a member: may ask
+        self.assertEqual(seenc.until("seen_by")["names"], ["seenb"])
+
     def test_disappearing_messages(self):
         gonea, goneb = self.peer("gonea"), self.peer("goneb")
         gonea.until("joined")
