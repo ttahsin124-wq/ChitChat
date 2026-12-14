@@ -719,6 +719,20 @@
       text-transform: none
     }
 
+    /* @mentions: highlighted names; a message that mentions me gets an accent edge */
+    .at {
+      color: var(--accent)
+    }
+
+    .at.me {
+      background: rgba(170, 136, 255, .2);
+      border-radius: 3px
+    }
+
+    #messages li.mentioned {
+      box-shadow: inset 2px 0 var(--accent)
+    }
+
     #ttlPick {
       background: transparent;
       color: var(--muted);
@@ -1649,6 +1663,10 @@
         pins[viewKey()] = m.pinned; drawPin();
       } else if (m.type === 'pinned') {
         pins[m.key] = m.message; drawPin();
+      } else if (m.type === 'mention') { // someone wrote @me in a room I'm not in
+        note(`@ ${m.from} mentioned you in #${m.room}: ${m.text}`);
+        ding();
+        desktop(`${m.from} mentioned you in #${m.room}`, m.text, () => join(m.room));
       } else if (m.type === 'older' && m.key === viewKey()) {
         gotOlder(m);
       } else if (m.type === 'announce') {
@@ -1730,7 +1748,7 @@
       if (m.from === me) return;
       if (document.hidden) document.title = `(${++away}) ${TITLE}`;
       // ding when you can't see it: tab in the background, or a private message from someone not on screen
-      if (document.hidden || (m.type === 'dm' && dmWith !== m.from)) ding();
+      if (document.hidden || (m.type === 'dm' && dmWith !== m.from) || mentionsMe(m.text)) ding();
       const body = m.file ? `📎 ${m.file.name}` : m.text.startsWith('e2e:') ? '🔒 encrypted message' : m.text;
       if (m.type === 'dm') desktop(`${m.from} (private)`, body, () => openDm(m.from));
       else desktop(`${m.from} in #${m.room}`, body);
@@ -1741,6 +1759,7 @@
       const n = new Notification(title, { body: body.slice(0, 120), tag: 'chitchat-' + title });
       n.onclick = () => { focus(); open?.(); n.close(); };
     }
+    const mentionsMe = text => new RegExp(`@${me}(?![A-Za-z0-9_-])`, 'i').test(text);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) { away = 0; document.title = TITLE; }
     });
@@ -2307,7 +2326,7 @@
     const tool = (label, onclick) => Object.assign(el('button', 'tool', label), { type: 'button', onclick });
 
     function addMsg(m) {
-      const li = el('li', m.from === me ? 'mine' : '');
+      const li = el('li', m.from === me ? 'mine' : m.type === 'msg' && mentionsMe(m.text) ? 'mentioned' : '');
       li.dataset.id = m.id; // lets "edited" / "deleted" / "reactions" events find this line later
       const time = new Date(m.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       li.append(avatar(m.from), el('span', 'who', m.from), el('span', 'time', time), el('span', 'edited', m.edited ? 'edited' : ''));
@@ -2610,8 +2629,9 @@
 
     // ---- links in messages: web addresses become clickable; everything else stays plain text ----
     function fillText(span, text) {
-      span.replaceChildren(...text.split(/(https?:\/\/[^\s<>"']+)/).map((part, i) => {
+      span.replaceChildren(...text.split(/(https?:\/\/[^\s<>"']+|@[A-Za-z0-9_-]{1,16})/).map((part, i) => {
         if (i % 2 === 0) return part; // the text between links
+        if (part[0] === '@') return el('b', 'at' + (part.slice(1).toLowerCase() === me.toLowerCase() ? ' me' : ''), part);
         const a = el('a', '', part);
         a.href = part;
         a.target = '_blank';

@@ -47,6 +47,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | unread (room: a new message in a room I'm not in) | colors ({name: color}) | blocked (names)
                      | pictures ({name: base64 JPEG, or null once removed}) | call (from, data)
                      | announce (text: typed by whoever runs the server, see CONSOLE below)
+                     | mention (room, from, text: someone wrote @me in a room I'm not in) | older (key, messages)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -83,6 +84,7 @@ COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3c
 PUBKEY_RE = re.compile(r"[A-Za-z0-9+/]{80,120}={0,2}")  # a raw P-256 public key is 65 bytes = 88 base64 characters
 MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
 TTLS = (30, 300, 3600, 86400)  # disappearing messages: 30 s, 5 min, 1 hour or 1 day
+MENTION_RE = re.compile(r"@([A-Za-z0-9_-]{1,16})")
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
 
@@ -497,9 +499,12 @@ class ChatServer:
             elsewhere = [c for c in self.clients if c.room != room and c.name != me.name]
         for c in members:
             c.send(**msg)
+        mentioned = {n.lower() for n in MENTION_RE.findall(text)}
         for c in elsewhere:  # bumps the unread count on that room's card
             if self.can_see(c, room):
                 c.send(type="unread", room=room)
+                if c.name.lower() in mentioned:  # "@me" while I'm in another room: tell me
+                    c.send(type="mention", room=room, text=text[:200], **{"from": me.name})
 
     def direct(self, me, to, text, reply_to=None, upload=None, poll=None, ttl=None):
         """Private message: saved, then sent only to the two people in the conversation."""

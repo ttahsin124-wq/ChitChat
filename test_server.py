@@ -367,6 +367,15 @@ class ChatTest(unittest.TestCase):
         history = tim.until("joined", room="lobby")["history"]
         self.assertEqual(next(m for m in history if m["id"] == poll["id"])["poll"]["votes"], [[], ["sue"]])
 
+    def test_mention_reaches_someone_in_another_room(self):
+        mena, menb = self.peer("mena"), self.peer("menb")
+        mena.until("joined")
+        menb.until("joined")
+        menb.send(type="join", room="games")
+        menb.until("joined", room="games")
+        mena.send(type="msg", text="hey @MENB look")  # any case
+        self.assertEqual(menb.until("mention"), {"type": "mention", "room": "lobby", "from": "mena", "text": "hey @MENB look"})
+
     def test_older_messages_page_by_page(self):
         olda, oldb = self.peer("olda"), self.peer("oldb")
         olda.until("joined")
