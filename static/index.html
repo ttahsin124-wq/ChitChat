@@ -698,6 +698,61 @@
       overflow-wrap: anywhere
     }
 
+    /* bandwidth chart on the stats page */
+    .bw {
+      position: relative;
+      margin-top: 1em
+    }
+
+    .bw svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible
+    }
+
+    .bw .legend {
+      display: flex;
+      gap: 16px;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px
+    }
+
+    .bw .legend i {
+      display: inline-block;
+      width: 14px;
+      height: 2px;
+      margin-right: 6px;
+      vertical-align: middle
+    }
+
+    .bw text {
+      fill: var(--muted);
+      font: 10px var(--mono)
+    }
+
+    .bw text.end {
+      fill: var(--text)
+    }
+
+    .bw .grid {
+      stroke: var(--line);
+      stroke-width: 1
+    }
+
+    .bw .tip {
+      position: absolute;
+      top: 24px;
+      pointer-events: none;
+      background: var(--chip);
+      color: var(--text);
+      font-size: 11px;
+      padding: 6px 8px;
+      white-space: pre;
+      text-transform: none
+    }
+
     /* protocol inspector: one row per JSON line */
     #wireList {
       list-style: none;
@@ -1181,6 +1236,12 @@
         </div>
         <p>Live numbers from the chat server, updated every 2 seconds. Traffic counts the JSON lines sent over TCP,
           before TLS encrypts them.</p>
+        <div class="bw">
+          <div class="legend"><span><i style="background:#9a78f0"></i>server received</span><span><i
+                style="background:#2bb3b3"></i>server sent</span></div>
+          <svg id="bwChart" viewBox="0 0 520 190" role="img" aria-label="Bytes per second the server received and sent, last 2 minutes"></svg>
+          <div class="tip" id="bwTip" hidden></div>
+        </div>
         <dl id="statsList" class="stats"></dl>
         <button type="button" class="action" id="wireBtn">watch the protocol -&gt;</button>
       </div>
@@ -1411,6 +1472,7 @@
         lastPong = Date.now();
         drawPing(Math.round(performance.now() - m.t));
       } else if (m.type === 'stats') {
+        sampleBandwidth(m);
         drawStats(m);
       } else if (m.type === 'rooms') {
         rooms = m.rooms; privateRooms = new Set(m.private); groupRooms = new Set(m.groups); roomUnread = m.unread || {};
@@ -1926,6 +1988,8 @@
       $('chatView').hidden = open;
       clearInterval(statsTimer);
       if (open) {
+        bw.length = 0; bwPrev = null; // a fresh graph each time: rates across a closed gap would mislead
+        drawBandwidth();
         send({ type: 'stats' });
         statsTimer = setInterval(() => send({ type: 'stats' }), 2000);
       }
@@ -1941,11 +2005,77 @@
         ['connections since start', m.connections],
         ['bytes received', kb(m.bytes_in)],
         ['bytes sent', kb(m.bytes_out)],
+        ['received now', bw.length ? `${kb(Math.round(bw.at(-1).in))}/s` : '…'],
+        ['sent now', bw.length ? `${kb(Math.round(bw.at(-1).out))}/s` : '…'],
         ['accounts', m.accounts],
         ['rooms', m.rooms],
         ['messages stored', m.messages],
         ['server uptime', up],
       ].flatMap(([k, v]) => [el('dt', '', k), el('dd', '', String(v))]));
+    }
+
+    // ---- bandwidth: bytes per second from the change between two stats answers (one every 2 s, last 2 minutes) ----
+    const bw = [], SLOTS = 60, BW = { in: '#9a78f0', out: '#2bb3b3' }; // colors checked for color-blind contrast, dark and light
+    let bwPrev = null;
+    function sampleBandwidth(m) {
+      const now = performance.now();
+      if (bwPrev) {
+        const dt = (now - bwPrev.t) / 1000; // a server restart resets its counters: never draw a negative rate
+        bw.push({ time: new Date(), in: Math.max(0, (m.bytes_in - bwPrev.in) / dt), out: Math.max(0, (m.bytes_out - bwPrev.out) / dt) });
+        if (bw.length > SLOTS) bw.shift();
+      }
+      bwPrev = { t: now, in: m.bytes_in, out: m.bytes_out };
+      drawBandwidth();
+    }
+    const svgEl = (tag, attrs, text) => {
+      const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      if (text != null) e.textContent = text;
+      return e;
+    };
+    const niceMax = v => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 5, 10].find(f => f * p >= v) * p; };
+    const W = 520, H = 190, PL = 58, PR = 66, PT = 10, PB = 22; // chart size and the room for axis labels
+    const bwX = i => PL + (W - PL - PR) * (SLOTS - bw.length + i) / (SLOTS - 1); // newest sample at the right edge
+    let bwY = v => 0;
+    function drawBandwidth() {
+      const svg = $('bwChart');
+      if (bw.length < 2) return svg.replaceChildren(svgEl('text', { x: PL, y: H / 2 }, 'measuring… (a point every 2 seconds)'));
+      const max = niceMax(Math.max(200, ...bw.flatMap(s => [s.in, s.out])));
+      bwY = v => PT + (H - PT - PB) * (1 - v / max);
+      const parts = [];
+      for (const v of [0, max / 2, max]) { // recessive grid, labelled on the left
+        parts.push(svgEl('line', { class: 'grid', x1: PL, x2: W - PR, y1: bwY(v), y2: bwY(v) }),
+          svgEl('text', { x: PL - 6, y: bwY(v) + 3, 'text-anchor': 'end' }, `${kb(v)}/s`));
+      }
+      parts.push(svgEl('text', { x: PL, y: H - 4 }, '2 min ago'), svgEl('text', { x: W - PR, y: H - 4, 'text-anchor': 'end' }, 'now'));
+      const ends = [];
+      for (const key of ['in', 'out']) {
+        parts.push(svgEl('polyline', { fill: 'none', stroke: BW[key], 'stroke-width': 2, 'stroke-linejoin': 'round',
+          points: bw.map((s, i) => `${bwX(i).toFixed(1)},${bwY(s[key]).toFixed(1)}`).join(' ') }));
+        ends.push({ key, y: bwY(bw.at(-1)[key]) });
+      }
+      if (Math.abs(ends[0].y - ends[1].y) < 12) { // keep the two end labels from overlapping
+        const mid = (ends[0].y + ends[1].y) / 2, up = ends[0].y <= ends[1].y ? 0 : 1;
+        ends[up].y = mid - 6; ends[1 - up].y = mid + 6;
+      }
+      for (const e of ends) {
+        parts.push(svgEl('circle', { cx: bwX(bw.length - 1), cy: bwY(bw.at(-1)[e.key]), r: 3, fill: BW[e.key] }),
+          svgEl('text', { class: 'end', x: W - PR + 8, y: e.y + 3 }, e.key === 'in' ? 'received' : 'sent'));
+      }
+      parts.push(svgEl('line', { id: 'bwCross', class: 'grid', y1: PT, y2: H - PB, visibility: 'hidden' }),
+        svgEl('rect', { id: 'bwHit', x: PL, y: 0, width: W - PL - PR, height: H, fill: 'transparent' })); // hover target
+      svg.replaceChildren(...parts);
+      $('bwHit').onpointermove = e => { // crosshair + tooltip on the nearest sample
+        const box = svg.getBoundingClientRect(), vx = (e.clientX - box.left) * W / box.width;
+        const i = Math.max(0, Math.min(bw.length - 1, Math.round((vx - PL) / ((W - PL - PR) / (SLOTS - 1))) - (SLOTS - bw.length)));
+        const s = bw[i], px = bwX(i);
+        $('bwCross').setAttribute('x1', px); $('bwCross').setAttribute('x2', px); $('bwCross').setAttribute('visibility', 'visible');
+        $('bwTip').textContent = `${s.time.toTimeString().slice(0, 8)}\nreceived ${kb(Math.round(s.in))}/s\nsent     ${kb(Math.round(s.out))}/s`;
+        $('bwTip').hidden = false;
+        const left = px * box.width / W;
+        $('bwTip').style.left = `${left > box.width / 2 ? left - $('bwTip').offsetWidth - 10 : left + 10}px`;
+      };
+      $('bwHit').onpointerleave = () => { $('bwTip').hidden = true; $('bwCross').setAttribute('visibility', 'hidden'); };
     }
 
     // ---- protocol inspector: the last 300 lines this tab sent and received ----
