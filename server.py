@@ -37,6 +37,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"older","with"?,"before":id}  (50 more messages older than `before`, scrolling up)
                      {"type":"seen","id":..}  (who has seen this room message)
                      {"type":"star","id":..}  (save a message for later; again to unsave)
+                     {"type":"schedule","text":..,"at":<Unix time, within 7 days>,"to"?}  /  {"type":"unschedule","id":..}
                      {"type":"gcall","on":true|false}  (join the voice call of the group I'm in, or leave it; its
                      setup goes through "call" with "g": the group, between people in that call only)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
@@ -64,6 +65,7 @@ CONSOLE: while it runs, type in the server's terminal: help | who | rooms | stat
 """
 import base64
 import json
+import types
 import re
 import socket
 import ssl
@@ -89,6 +91,7 @@ COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3c
 PUBKEY_RE = re.compile(r"[A-Za-z0-9+/]{80,120}={0,2}")  # a raw P-256 public key is 65 bytes = 88 base64 characters
 MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
 TTLS = (30, 300, 3600, 86400)  # disappearing messages: 30 s, 5 min, 1 hour or 1 day
+MAX_SCHEDULED, SCHEDULE_AHEAD = 20, 7 * 86400  # per person: at most 20 waiting, at most a week ahead
 MAX_GCALL = 6  # a group call is a mesh (everyone connects to everyone), so it stays small
 MENTION_RE = re.compile(r"@([A-Za-z0-9_-]{1,16})")
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
@@ -200,6 +203,7 @@ class ChatServer:
                 self.db.delete_message(msg_id)
                 for c in self.audience(key):
                     c.send(type="deleted", id=msg_id)
+            self.deliver_scheduled()
 
     def handle(self, raw):
         # TLS handshake runs in this client's thread so a slow or bogus peer can't stall accept()
@@ -229,6 +233,7 @@ class ChatServer:
             me.send(type="pictures", pictures={n: base64.b64encode(p).decode() for n, p in self.db.pictures().items()})
             me.send(type="blocked", names=self.db.blocked_by(name))
             self.send_saved(me)
+            self.send_scheduled(me)
             with self.lock:
                 calls = [(room, sorted(names, key=str.lower)) for room, names in self.gcalls.items()]
             for room, names in calls:  # group calls already going on in my groups
@@ -237,7 +242,7 @@ class ChatServer:
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
-                if msg.get("type") in ("msg", "dm", "file_start", "poll", "forward", "picture") and not me.allow():
+                if msg.get("type") in ("msg", "dm", "file_start", "poll", "forward", "picture", "schedule") and not me.allow():
                     me.send(type="error", text=f"Slow down: at most {RATE_COUNT} messages every {RATE_WINDOW:g} seconds")
                     continue
                 if msg.get("type") == "ping":
@@ -289,6 +294,11 @@ class ChatServer:
                     self.delete_room(me)
                 elif msg.get("type") == "find":
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
+                elif msg.get("type") == "schedule":
+                    self.schedule(me, str(msg.get("text", "")), str(msg.get("to") or ""), msg.get("at"))
+                elif msg.get("type") == "unschedule":
+                    self.db.delete_scheduled(as_int(msg.get("id")), me.name)
+                    self.send_scheduled(me)
                 elif msg.get("type") == "gcall":
                     self.group_call(me, msg.get("on") is True)
                 elif msg.get("type") == "older":
@@ -607,6 +617,46 @@ class ChatServer:
             here = {c.name for c in self.clients if c.room == room}
         names = sorted((set(self.db.readers(room, msg_id)) | here) - {sender}, key=str.lower)
         me.send(type="seen_by", id=msg_id, names=names)
+
+    # ---- scheduled messages ----
+    def schedule(self, me, text, to, at):
+        """Keep a message to send at time `at`: to my room (as it is now), or privately to `to`."""
+        now = time.time()
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not now < at <= now + SCHEDULE_AHEAD:
+            return me.send(type="error", text="Pick a time within the next 7 days")
+        text = clip(text, bool(to))
+        if not text:
+            return
+        if to:
+            target = self.db.find_name(to)
+            if not target or target == me.name:
+                return me.send(type="error", text="No such user")
+        elif me.room:
+            target = "#" + me.room
+        else:
+            return
+        if len(self.db.scheduled_for(me.name)) >= MAX_SCHEDULED:
+            return me.send(type="error", text=f"At most {MAX_SCHEDULED} scheduled messages at a time")
+        self.db.add_scheduled(me.name, target, text, float(at))
+        self.send_scheduled(me)
+
+    def send_scheduled(self, me):
+        me.send(type="scheduled", items=[{"id": i, "to": target, "text": text, "at": at}
+                                         for i, target, text, at in self.db.scheduled_for(me.name)])
+
+    def deliver_scheduled(self):
+        """Send the scheduled messages that are due, as if their sender had just typed them."""
+        for sender, target, text in self.db.take_due(time.time()):
+            with self.lock:
+                online = [c for c in self.clients if c.name == sender]
+            # sender offline: a stand-in with their name (errors, like "muted", go nowhere)
+            me = online[0] if online else types.SimpleNamespace(name=sender, send=lambda **msg: None)
+            if not target.startswith("#"):
+                self.direct(me, target, text)
+            elif target[1:] in self.rooms and self.can_see(me, target[1:]):  # the room may be gone, or they left it
+                self.chat(me, text, room=target[1:])
+            for c in online:
+                self.send_scheduled(c)
 
     # ---- group voice calls: the server keeps who is in each group's call; the sound goes browser to browser ----
     def group_call(self, me, on):

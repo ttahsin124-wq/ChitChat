@@ -79,6 +79,12 @@ class Database:
                           user       TEXT NOT NULL,
                           message_id INTEGER NOT NULL,
                           PRIMARY KEY (user, message_id))""")  # messages each person saved for later
+        self.query("""CREATE TABLE IF NOT EXISTS scheduled (
+                          id     INTEGER PRIMARY KEY,
+                          sender TEXT NOT NULL,
+                          target TEXT NOT NULL,
+                          text   TEXT NOT NULL,
+                          at     REAL NOT NULL)""")  # messages waiting to be sent later: target is "#room" or a name
         self.query("""CREATE TABLE IF NOT EXISTS files (
                           id   INTEGER PRIMARY KEY,
                           name TEXT NOT NULL,
@@ -410,6 +416,24 @@ class Database:
             if not self.conn.execute("DELETE FROM votes WHERE message_id = ? AND user = ? AND choice = ?",
                                      (msg_id, user, choice)).rowcount:
                 self.conn.execute("INSERT OR REPLACE INTO votes VALUES (?, ?, ?)", (msg_id, user, choice))
+
+    # ---- scheduled messages: sent by the server at a time the sender picked ----
+    def add_scheduled(self, sender, target, text, at):
+        self.query("INSERT INTO scheduled (sender, target, text, at) VALUES (?, ?, ?, ?)", (sender, target, text, at))
+
+    def scheduled_for(self, sender):
+        """(id, target, text, at) of everything `sender` has waiting, soonest first."""
+        return self.query("SELECT id, target, text, at FROM scheduled WHERE sender = ? ORDER BY at", (sender,))
+
+    def delete_scheduled(self, sched_id, sender):
+        self.query("DELETE FROM scheduled WHERE id = ? AND sender = ?", (sched_id, sender))
+
+    def take_due(self, now):
+        """Remove and return (sender, target, text) of the scheduled messages whose time has come, oldest first."""
+        with self.lock, self.conn:  # taken and removed together, so nothing is sent twice
+            rows = self.conn.execute("SELECT sender, target, text FROM scheduled WHERE at <= ? ORDER BY at", (now,)).fetchall()
+            self.conn.execute("DELETE FROM scheduled WHERE at <= ?", (now,))
+        return rows
 
     # ---- saved (starred) messages ----
     def toggle_star(self, user, msg_id):

@@ -565,13 +565,15 @@
     }
 
     #fileBtn,
-    #pollBtn {
+    #pollBtn,
+    #laterBtn {
       font-size: 15px;
       transition: transform .15s
     }
 
     #fileBtn:hover,
-    #pollBtn:hover {
+    #pollBtn:hover,
+    #laterBtn:hover {
       transform: scale(1.2)
     }
 
@@ -1506,6 +1508,7 @@
           <input type="file" id="fileInput" hidden>
           <button type="button" id="pollBtn" aria-label="Start a poll">📊</button>
           <button type="button" id="voiceBtn" aria-label="Record a voice message">🎤</button>
+          <button type="button" id="laterBtn" aria-label="Send later: pick a time (with nothing typed: see or cancel scheduled messages)">🕒</button>
           <select id="ttlPick" aria-label="Disappearing messages: delete what I send after">
             <option value="">⏱ off</option><option value="30">⏱ 30 s</option><option value="300">⏱ 5 min</option>
             <option value="3600">⏱ 1 h</option><option value="86400">⏱ 1 day</option>
@@ -1762,6 +1765,9 @@
           m.names.length ? `👁 seen by ${m.names.join(', ')}` : '👁 nobody has seen it yet';
       } else if (m.type === 'gcall') {
         onGcall(m);
+      } else if (m.type === 'scheduled') {
+        scheduled = m.items;
+        $('laterBtn').title = scheduled.length ? `${scheduled.length} scheduled: click with nothing typed to see them` : '';
       } else if (m.type === 'saved') {
         saved = m.messages; drawSaved();
       } else if (m.type === 'announce') {
@@ -2810,6 +2816,32 @@
       }
       send({ type: 'gcall', on: true }); // the server's answer (who is in the call) starts the connections
       drawGcall(); drawStatus();
+    };
+
+    // ---- send later: type a message, click 🕒 and pick a time; the server sends it then ----
+    let scheduled = []; // my messages waiting on the server: { id, to: "#room" or a name, text, at }
+    const when = ts => new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    $('laterBtn').onclick = async () => {
+      const text = $('msgInput').value.trim();
+      if (!text) { // nothing typed: list what's waiting, and cancel one
+        if (!scheduled.length) return note('Type a message, then click 🕒 to pick when it is sent');
+        const pick = prompt('Scheduled messages. Type a number to cancel that one:\n\n' +
+          scheduled.map((s, i) => `${i + 1}. ${when(s.at)} → ${s.to}: ${masked(s.text)}`).join('\n'));
+        const s = scheduled[Number(pick) - 1];
+        if (s) { send({ type: 'unschedule', id: s.id }); note('Scheduled message cancelled'); }
+        return;
+      }
+      const answer = prompt('Send at what time? Like 14:30 (24-hour). A time already past today means tomorrow.')?.trim();
+      if (!answer) return;
+      const hm = answer.match(/^(\d{1,2})[:.](\d{2})$/);
+      if (!hm || +hm[1] > 23 || +hm[2] > 59) return note('Write the time like 14:30', true);
+      const at = new Date();
+      at.setHours(+hm[1], +hm[2], 0, 0);
+      if (at <= new Date()) at.setDate(at.getDate() + 1);
+      const to = dmWith;
+      $('msgInput').value = '';
+      send({ type: 'schedule', text: to ? await encryptFor(to, text) : text, to, at: at.getTime() / 1000 });
+      note(`🕒 Will be sent ${when(at.getTime() / 1000)}`);
     };
 
     // ---- end-to-end encryption for private chats ----

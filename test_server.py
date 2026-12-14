@@ -441,6 +441,24 @@ class ChatTest(unittest.TestCase):
         starc.send(type="star", id=msg["id"])  # someone else's private chat
         self.assertEqual(starc.until("error")["text"], "No such message")
 
+    def test_scheduled_messages(self):
+        scha, schb = self.peer("scha"), self.peer("schb")
+        self.assertEqual(scha.until("scheduled")["items"], [])
+        scha.until("joined")
+        schb.until("joined")
+        scha.send(type="schedule", text="too late", at=time.time() - 5)
+        self.assertEqual(scha.until("error")["text"], "Pick a time within the next 7 days")
+        scha.send(type="schedule", text="cancel me", at=time.time() + 600)
+        cancel = scha.until("scheduled")["items"][0]
+        self.assertEqual((cancel["to"], cancel["text"]), ("#lobby", "cancel me"))
+        scha.send(type="unschedule", id=cancel["id"])
+        self.assertEqual(scha.until("scheduled")["items"], [])
+        scha.send(type="schedule", text="later, privately", to="schb", at=time.time() + 600)
+        self.assertEqual(scha.until("scheduled")["items"][0]["to"], "schb")
+        self.server.db.query("UPDATE scheduled SET at = ? WHERE sender = 'scha'", (time.time() - 1,))  # time's up
+        self.assertEqual(schb.until("dm", text="later, privately")["from"], "scha")
+        self.assertEqual(scha.until("scheduled")["items"], [])
+
     def test_group_call_members_and_setup(self):
         gca, gcb, gcc = self.peer("gca"), self.peer("gcb"), self.peer("gcc")
         for p in (gca, gcb, gcc):
