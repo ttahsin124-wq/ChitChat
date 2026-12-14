@@ -15,10 +15,42 @@ raw sockets, threads, TLS and SQLite. No web framework and no WebSockets.
 ![Tests](https://img.shields.io/badge/tests-48%20passing-2ea44f)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-[Quick start](#-quick-start) · [Features](#-features) · [Architecture](#-architecture) ·
-[How it works](#-how-it-works) · [Database](#-database) · [Protocol](#-protocol) · [Tests](#-tests)
+[Demo video](#-demo-video) · [Screenshots](#-screenshots) · [Quick start](#-quick-start) · [Features](#-features) ·
+[Architecture](#-architecture) · [How it works](#-how-it-works) · [Database](#-database) · [Protocol](#-protocol) · [Tests](#-tests)
 
 </div>
+
+---
+
+## 🎬 Demo video
+
+<!-- TODO: replace VIDEO_LINK_HERE (twice) with the YouTube or Google Drive link of the demo video -->
+<div align="center">
+
+[![Watch the ChitChat demo](docs/screenshots/demo-thumbnail.jpg)](VIDEO_LINK_HERE)
+
+**[▶ Watch the full demo (7 min)](VIDEO_LINK_HERE)**: rooms, private chats, files, polls, calls,
+disappearing messages, send later and more.
+
+</div>
+
+---
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/sign-in.png" alt="Sign-in page over the 3D particle cloud"><br><sub><b>Sign in</b>: the form sits over the GPU particle cloud, which the cursor stirs.</sub></td>
+    <td width="50%"><img src="docs/screenshots/chat-room.png" alt="The lobby room with messages, a code snippet, reactions and a poll"><br><sub><b>Chat room</b>: bubbles (others left, yours right), inline code, reactions and a live poll.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/private-chat.png" alt="An end-to-end encrypted private chat with read receipts"><br><sub><b>Private chat</b>: end-to-end encrypted (🔒), read receipts (✓✓), voice and video call buttons.</sub></td>
+    <td width="50%"><img src="docs/screenshots/server-stats.png" alt="Server stats page with a bandwidth chart"><br><sub><b>Server stats</b>: who is online, bytes in and out, and a live bandwidth chart.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/protocol-inspector.png" alt="Protocol inspector listing the JSON lines between the tab and the server"><br><sub><b>Protocol inspector</b>: every JSON line between the tab and the server, live. The <code>dm</code> line shows the server only ever sees encrypted <code>e2e:…</code> text.</sub></td>
+  </tr>
+</table>
 
 ---
 
