@@ -37,6 +37,8 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"older","with"?,"before":id}  (50 more messages older than `before`, scrolling up)
                      {"type":"seen","id":..}  (who has seen this room message)
                      {"type":"star","id":..}  (save a message for later; again to unsave)
+                     {"type":"gcall","on":true|false}  (join the voice call of the group I'm in, or leave it; its
+                     setup goes through "call" with "g": the group, between people in that call only)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -87,6 +89,7 @@ COLORS = ("#aa88ff", "#ff7eb6", "#6ec8ff", "#5fd69a", "#f2c94c", "#ff9a5c", "#3c
 PUBKEY_RE = re.compile(r"[A-Za-z0-9+/]{80,120}={0,2}")  # a raw P-256 public key is 65 bytes = 88 base64 characters
 MAX_PICTURE = 32 * 1024  # profile pictures arrive already shrunk to 128x128 by the page
 TTLS = (30, 300, 3600, 86400)  # disappearing messages: 30 s, 5 min, 1 hour or 1 day
+MAX_GCALL = 6  # a group call is a mesh (everyone connects to everyone), so it stays small
 MENTION_RE = re.compile(r"@([A-Za-z0-9_-]{1,16})")
 RATE_COUNT, RATE_WINDOW = 5, 5.0  # anti-spam: at most 5 messages (or files) per person every 5 seconds
 
@@ -173,6 +176,7 @@ class ChatServer:
         self.started = time.time()
         self.connections = 0  # every TLS connection since the server started
         self.old_traffic = [0, 0]  # bytes in / out of connections that have closed
+        self.gcalls = {}  # group -> names of the people in its voice call right now
         for room in DEFAULT_ROOMS:
             self.db.add_room(room)
         self.rooms = self.db.room_names()  # every room ever created, kept across restarts
@@ -225,6 +229,11 @@ class ChatServer:
             me.send(type="pictures", pictures={n: base64.b64encode(p).decode() for n, p in self.db.pictures().items()})
             me.send(type="blocked", names=self.db.blocked_by(name))
             self.send_saved(me)
+            with self.lock:
+                calls = [(room, sorted(names, key=str.lower)) for room, names in self.gcalls.items()]
+            for room, names in calls:  # group calls already going on in my groups
+                if self.can_see(me, room):
+                    me.send(type="gcall", room=room, members=names)
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
@@ -280,6 +289,8 @@ class ChatServer:
                     self.delete_room(me)
                 elif msg.get("type") == "find":
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
+                elif msg.get("type") == "gcall":
+                    self.group_call(me, msg.get("on") is True)
                 elif msg.get("type") == "older":
                     self.older(me, str(msg.get("with") or ""), as_int(msg.get("before")))
                 elif msg.get("type") == "seen":
@@ -321,6 +332,8 @@ class ChatServer:
                 self.old_traffic[0] += me.bytes_in
                 self.old_traffic[1] += me.bytes_out
             sock.close()
+            if me.name:
+                self.leave_gcalls(me.name)  # a new session (if any) starts outside the call
             if me.name and not me.replaced:  # really gone (not just moved to a newer session)
                 self.db.set_last_seen(me.name, time.time())
                 self.announce(me.name)
@@ -594,6 +607,44 @@ class ChatServer:
             here = {c.name for c in self.clients if c.room == room}
         names = sorted((set(self.db.readers(room, msg_id)) | here) - {sender}, key=str.lower)
         me.send(type="seen_by", id=msg_id, names=names)
+
+    # ---- group voice calls: the server keeps who is in each group's call; the sound goes browser to browser ----
+    def group_call(self, me, on):
+        if not on:
+            return self.leave_gcalls(me.name)
+        room = me.room
+        if not room or room not in self.db.groups() or not self.can_see(me, room):
+            return me.send(type="error", text="Group calls are for groups: open one first")
+        with self.lock:
+            busy = [r for r, names in self.gcalls.items() if me.name in names and r != room]
+            members = self.gcalls.setdefault(room, set())
+            full = me.name not in members and len(members) >= MAX_GCALL
+            if not full and not busy:
+                members.add(me.name)
+        if busy:
+            return me.send(type="error", text=f"You are already in the call of #{busy[0]}")
+        if full:
+            return me.send(type="error", text=f"The call is full ({MAX_GCALL} people)")
+        self.gcall_update(room)
+
+    def leave_gcalls(self, name):
+        with self.lock:
+            rooms = [r for r, names in self.gcalls.items() if name in names]
+            for r in rooms:
+                self.gcalls[r].discard(name)
+        for r in rooms:
+            self.gcall_update(r)
+
+    def gcall_update(self, room):
+        """Tell everyone in the group (online) who is in its call now."""
+        with self.lock:
+            members = sorted(self.gcalls.get(room, ()), key=str.lower)
+            if not members:
+                self.gcalls.pop(room, None)
+            everyone = list(self.clients)
+        for c in everyone:
+            if self.can_see(c, room):
+                c.send(type="gcall", room=room, members=members)
 
     def star(self, me, msg_id):
         """Save a message I can see for later, or unsave it."""
@@ -913,7 +964,12 @@ class ChatServer:
             return me.send(type="error", text="That call message isn't valid")
         if not to or to == me.name:
             return me.send(type="error", text="No such user")
-        if self.db.is_blocked(to, me.name):
+        if "g" in data:  # group call setup: only between two people who are both in that group's call
+            with self.lock:
+                names = self.gcalls.get(str(data["g"]), set())
+            if me.name not in names or to not in names:
+                return  # someone just left: nothing to set up
+        elif self.db.is_blocked(to, me.name):
             return me.send(type="error", text=f"{to} isn't accepting calls from you")
         with self.lock:
             targets = [c for c in self.clients if c.name == to]

@@ -441,6 +441,30 @@ class ChatTest(unittest.TestCase):
         starc.send(type="star", id=msg["id"])  # someone else's private chat
         self.assertEqual(starc.until("error")["text"], "No such message")
 
+    def test_group_call_members_and_setup(self):
+        gca, gcb, gcc = self.peer("gca"), self.peer("gcb"), self.peer("gcc")
+        for p in (gca, gcb, gcc):
+            p.until("joined")
+        gca.send(type="gcall", on=True)  # the lobby isn't a group
+        self.assertEqual(gca.until("error")["text"], "Group calls are for groups: open one first")
+        gca.send(type="group", name="call-grp", members=["gcb"])
+        gca.until("joined", room="call-grp")
+        gca.send(type="gcall", on=True)
+        self.assertEqual(gcb.until("gcall"), {"type": "gcall", "room": "call-grp", "members": ["gca"]})  # members are told
+        gcb.send(type="join", room="call-grp")
+        gcb.until("joined", room="call-grp")
+        gcb.send(type="gcall", on=True)
+        gca.until("gcall", members=["gca", "gcb"])
+        gca.send(type="call", to="gcb", data={"kind": "offer", "sdp": "x", "g": "call-grp"})
+        self.assertEqual(gcb.until("call")["data"]["g"], "call-grp")
+        gcc.send(type="call", to="gcb", data={"kind": "offer", "sdp": "x", "g": "call-grp"})  # not in the call: dropped
+        gcb.send(type="gcall", on=False)
+        self.assertEqual(gcb.first_of("call", "gcall")["members"], ["gca"])  # gcc's offer never arrived
+        gca.until("gcall", members=["gca"])
+        gca.send(type="call", to="gcb", data={"kind": "ice", "g": "call-grp"})  # gcb left: not passed on
+        gca.sock.shutdown(socket.SHUT_RDWR)  # leaving by disconnecting ends the call
+        self.assertEqual(gcb.first_of("call", "gcall")["members"], [])  # and gca's late ice never arrived
+
     def test_link_preview_reads_public_pages_only(self):
         with mock.patch.object(sys, "argv", ["client.py"]):
             import client

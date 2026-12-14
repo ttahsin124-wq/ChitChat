@@ -1481,10 +1481,13 @@
           <button type="button" class="link" id="leaveBtn">leave group</button>
           <button type="button" class="link" id="callBtn">📞 call</button>
           <button type="button" class="link" id="videoBtn">🎥 video call</button>
+          <button type="button" class="link" id="gcallBtn">📞 group call</button>
           <button type="button" class="link" id="blockBtn">block</button>
         </p>
         <p class="typing owner-links" id="callBar" hidden role="status"><span id="callText"></span>
           <button type="button" class="link" id="hangupBtn">hang up</button></p>
+        <p class="typing owner-links" id="gcallBar" hidden role="status"><span id="gcallText"></span>
+          <button type="button" class="link" id="gleaveBtn">leave call</button></p>
         <audio id="callAudio" autoplay hidden></audio>
         <button type="button" id="pinBar" class="quote" hidden></button>
         <ol id="messages" aria-live="polite"></ol>
@@ -1757,6 +1760,8 @@
         const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
         if (li) (li.querySelector('.seenby') || li.appendChild(el('p', 'seenby'))).textContent =
           m.names.length ? `👁 seen by ${m.names.join(', ')}` : '👁 nobody has seen it yet';
+      } else if (m.type === 'gcall') {
+        onGcall(m);
       } else if (m.type === 'saved') {
         saved = m.messages; drawSaved();
       } else if (m.type === 'announce') {
@@ -1881,9 +1886,12 @@
       $('leaveBtn').hidden = !canLeave;
       $('leaveBtn').textContent = groupRooms.has(current) ? 'leave group' : 'leave room';
       $('blockBtn').hidden = $('callBtn').hidden = $('videoBtn').hidden = !dmWith;
+      const inGroup = !dmWith && groupRooms.has(current), inCall = gMembers[current] || [];
+      $('gcallBtn').hidden = !inGroup;
+      $('gcallBtn').textContent = gcall ? 'leave group call' : inCall.length ? `📞 join group call (${inCall.length} in it)` : '📞 start group call';
       if (dmWith) $('callBtn').textContent = `📞 call ${dmWith}`;
       if (dmWith) $('blockBtn').textContent = blocked.has(dmWith) ? `unblock ${dmWith}` : `block ${dmWith}`;
-      $('chatLinks').hidden = !canLeave && !dmWith;
+      $('chatLinks').hidden = !canLeave && !dmWith && !inGroup;
       $('inviteForm').hidden = !privateRooms.has(current) && !groupRooms.has(current); // public rooms need no invitations
       $('roomPassBtn').hidden = groupRooms.has(current); // groups have no password
       $('roomPassBtn').textContent = privateRooms.has(current) ? 'change password' : 'make private';
@@ -2643,7 +2651,7 @@
       if (reason) note(reason);
     }
     async function startCall(video) {
-      if (call) return note('You are already on a call', true);
+      if (call || gcall) return note('You are already on a call', true);
       const peer = dmWith;
       try {
         const pc = await openLine(peer, video);
@@ -2664,9 +2672,10 @@
       hideScreen(); // also when hanging up before the line was open
     };
     async function onCall(from, data) {
+      if (data.g) return gOnCall(from, data); // part of a group call
       if (data.kind === 'ice' && call?.peer !== from) return (earlyIce[from] ||= []).push(data.candidate);
       if (data.kind === 'offer') {
-        if (call || incoming) return signal(from, { kind: 'busy' });
+        if (call || incoming || gcall) return signal(from, { kind: 'busy' });
         earlyIce[from] = [];
         incoming = { from, sdp: data.sdp, video: !!data.video, timeout: setTimeout(() => decline(`Missed call from ${from}`), 30000) };
         showScreen(from, data.video ? 'is video calling you…' : 'is calling you…', true);
@@ -2721,6 +2730,86 @@
         signal(from, { kind: 'decline' });
         note('No microphone: allow it for this page in the browser', true);
       }
+    };
+
+    // ---- group voice calls: everyone in the call connects straight to everyone else (a mesh). The server only
+    // keeps who is in each group's call, and passes the setup messages (marked g: the group) between them ----
+    const gMembers = {}; // group -> names in its call right now
+    let gcall = null; // my group call: { room, stream, peers: { name: { pc, ready, queued, audio } } }
+    function gPeer(name) {
+      if (gcall.peers[name]) return gcall.peers[name];
+      const room = gcall.room, pc = new RTCPeerConnection({ iceServers: [] }), sound = new Audio();
+      gcall.stream.getTracks().forEach(t => pc.addTrack(t, gcall.stream));
+      pc.onicecandidate = e => e.candidate && signal(name, { kind: 'ice', candidate: e.candidate.toJSON(), g: room });
+      pc.ontrack = e => { sound.srcObject = e.streams[0]; sound.play().catch(() => note('Click anywhere on the page to hear the call', true)); };
+      pc.onconnectionstatechange = drawGcall;
+      return gcall.peers[name] = { pc, ready: false, queued: [], audio: sound };
+    }
+    function gDrop(name) {
+      const p = gcall.peers[name];
+      p.pc.close();
+      p.audio.srcObject = null;
+      delete gcall.peers[name];
+    }
+    async function onGcall(m) {
+      const was = gMembers[m.room] || [];
+      gMembers[m.room] = m.members;
+      drawStatus();
+      if (!was.length && m.members.length && !m.members.includes(me)) note(`📞 ${m.members[0]} started a call in #${m.room}: open it to join`);
+      if (gcall?.room !== m.room) return;
+      if (!m.members.includes(me)) return gEnd(); // the server dropped me (connection lost)
+      for (const name in gcall.peers) if (!m.members.includes(name)) gDrop(name);
+      for (const name of m.members) { // of each pair, the name that comes first (a-z) sends the offer, so it's never both
+        if (name === me || gcall.peers[name] || me.toLowerCase() > name.toLowerCase()) continue;
+        const p = gPeer(name);
+        await p.pc.setLocalDescription(await p.pc.createOffer());
+        signal(name, { kind: 'offer', sdp: p.pc.localDescription.sdp, g: gcall.room });
+      }
+      drawGcall();
+    }
+    async function gOnCall(from, data) {
+      if (!gcall || data.g !== gcall.room) return;
+      const p = data.kind === 'answer' ? gcall.peers[from] : gPeer(from);
+      if (!p) return;
+      if (data.kind === 'offer' || data.kind === 'answer') {
+        await p.pc.setRemoteDescription({ type: data.kind, sdp: data.sdp });
+        p.ready = true;
+        for (const c of p.queued) await p.pc.addIceCandidate(c);
+        p.queued = [];
+        if (data.kind === 'offer') {
+          await p.pc.setLocalDescription(await p.pc.createAnswer());
+          signal(from, { kind: 'answer', sdp: p.pc.localDescription.sdp, g: gcall.room });
+        }
+      } else if (data.kind === 'ice') {
+        if (p.ready) await p.pc.addIceCandidate(data.candidate);
+        else p.queued.push(data.candidate);
+      }
+    }
+    function drawGcall() {
+      $('gcallBar').hidden = !gcall;
+      if (!gcall) return;
+      const others = Object.entries(gcall.peers).map(([name, p]) => p.pc.connectionState === 'connected' ? name : `${name} (connecting…)`);
+      $('gcallText').textContent = `👥 group call in #${gcall.room}: ${others.length ? 'you, ' + others.join(', ') : 'waiting for others to join…'}`;
+    }
+    function gEnd() {
+      if (!gcall) return;
+      Object.keys(gcall.peers).forEach(gDrop);
+      gcall.stream.getTracks().forEach(t => t.stop()); // microphone off
+      gcall = null;
+      drawGcall(); drawStatus();
+    }
+    const gLeave = () => { send({ type: 'gcall', on: false }); gEnd(); };
+    $('gleaveBtn').onclick = gLeave;
+    $('gcallBtn').onclick = async () => {
+      if (gcall) return gLeave();
+      if (call) return note('Hang up your other call first', true);
+      try {
+        gcall = { room: current, stream: await navigator.mediaDevices.getUserMedia({ audio: true }), peers: {} };
+      } catch {
+        return note('No microphone: allow it for this page in the browser', true);
+      }
+      send({ type: 'gcall', on: true }); // the server's answer (who is in the call) starts the connections
+      drawGcall(); drawStatus();
     };
 
     // ---- end-to-end encryption for private chats ----
