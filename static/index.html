@@ -225,6 +225,25 @@
       border-color: var(--text)
     }
 
+    /* `code` and ```code blocks``` inside messages */
+    .text code {
+      font: 13px var(--mono);
+      background: rgba(255, 255, 255, .08);
+      border-radius: 4px;
+      padding: 1px 5px
+    }
+
+    .text code.block {
+      display: block;
+      white-space: pre-wrap;
+      padding: 6px 9px;
+      margin: 3px 0
+    }
+
+    html.light .text code {
+      background: rgba(0, 0, 0, .07)
+    }
+
     .text a {
       color: var(--accent);
       text-decoration: underline;
@@ -2687,8 +2706,11 @@
     }
 
     // ---- links in messages: web addresses become clickable; everything else stays plain text ----
+    const CODE = /(```[\s\S]+?```|`[^`]+`)/; // ```a block``` or `inline`: shown as code, with no links or mentions inside
     function fillText(span, text) {
-      span.replaceChildren(...text.split(/(https?:\/\/[^\s<>"']+|@[A-Za-z0-9_-]{1,16})/).map((part, i) => {
+      span.replaceChildren(...text.split(CODE).flatMap((chunk, j) => j % 2
+        ? [chunk[1] === '`' ? el('code', 'block', chunk.slice(3, -3).trim()) : el('code', '', chunk.slice(1, -1))]
+        : chunk.split(/(https?:\/\/[^\s<>"']+|@[A-Za-z0-9_-]{1,16})/).map((part, i) => {
         if (i % 2 === 0) return part; // the text between links
         if (part[0] === '@') return el('b', 'at' + (part.slice(1).toLowerCase() === me.toLowerCase() ? ' me' : ''), part);
         const a = el('a', '', part);
@@ -2696,7 +2718,7 @@
         a.target = '_blank';
         a.rel = 'noopener noreferrer'; // the new tab can't reach back into this page
         return a;
-      }));
+      })));
       return span;
     }
 
