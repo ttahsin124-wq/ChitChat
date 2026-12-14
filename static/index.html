@@ -698,6 +698,46 @@
       overflow-wrap: anywhere
     }
 
+    /* protocol inspector: one row per JSON line */
+    #wireList {
+      list-style: none;
+      flex: 1;
+      min-height: 240px;
+      overflow-y: auto;
+      margin-top: 10px;
+      font-size: 11px;
+      text-transform: none;
+      scrollbar-width: thin
+    }
+
+    #wireList li {
+      padding: 5px 0;
+      border-top: 1px solid var(--line)
+    }
+
+    #wireList .dir {
+      color: var(--accent);
+      margin: 0 6px
+    }
+
+    #wireList code {
+      display: block;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+      margin-top: 2px
+    }
+
+    #wireView {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1
+    }
+
+    #wireView[hidden] {
+      display: none
+    }
+
     .actions {
       display: flex;
       flex-wrap: wrap;
@@ -1142,6 +1182,21 @@
         <p>Live numbers from the chat server, updated every 2 seconds. Traffic counts the JSON lines sent over TCP,
           before TLS encrypts them.</p>
         <dl id="statsList" class="stats"></dl>
+        <button type="button" class="action" id="wireBtn">watch the protocol -&gt;</button>
+      </div>
+      <div id="wireView" hidden>
+        <div class="head">
+          <h2 class="blend">[protocol]</h2>
+          <button type="button" class="link" id="wireBack">back to stats</button>
+        </div>
+        <p>Every JSON line between this tab and the chat server, live: ↑ to the server, ↓ from it. Passwords are hidden.
+          (The bridge re-encodes ↑ lines, so their size on the wire differs by a few bytes.)</p>
+        <p class="typing owner-links">
+          <label><input type="checkbox" id="wireQuiet" checked> hide ping / pong</label>
+          <button type="button" class="link" id="wirePause">pause</button>
+          <button type="button" class="link" id="wireClear">clear</button>
+        </p>
+        <ol id="wireList" aria-live="off"></ol>
       </div>
       <div id="chatView" hidden>
         <div class="head">
@@ -1222,7 +1277,8 @@
       if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || 'Request failed'), { status: r.status });
       return r.status === 204 ? null : r.json();
     }
-    const send = body => post('/send?sid=' + sid, body).catch(e => note(e.message, true));
+    const toServer = body => { logWire('↑', JSON.stringify(body)); return post('/send?sid=' + sid, body); };
+    const send = body => toServer(body).catch(e => note(e.message, true));
     const join = (room, password) => room && room !== current && send({ type: 'join', room, password });
     let privateRooms = new Set(); // rooms that need a password (shown with 🔒)
     let groupRooms = new Set(); // group chats I'm in (shown with 👥)
@@ -1295,11 +1351,11 @@
 
     // ---- connection: heartbeat (ping), and signing in again by itself when the connection drops ----
     let creds = null, es = null, resume = null, reconnecting = false, lastPong = 0;
-    const ping = () => post('/send?sid=' + sid, { type: 'ping', t: performance.now() }).catch(() => { });
+    const ping = () => toServer({ type: 'ping', t: performance.now() }).catch(() => { });
     function connect() {
       es = new EventSource('/events?sid=' + sid);
       es.onopen = ping;
-      es.onmessage = ev => handle(JSON.parse(ev.data));
+      es.onmessage = ev => { logWire('↓', ev.data); handle(JSON.parse(ev.data)); };
       es.onerror = () => sid && reconnect();
       lastPong = Date.now();
     }
@@ -1891,6 +1947,37 @@
         ['server uptime', up],
       ].flatMap(([k, v]) => [el('dt', '', k), el('dd', '', String(v))]));
     }
+
+    // ---- protocol inspector: the last 300 lines this tab sent and received ----
+    const wire = [];
+    let wirePaused = false;
+    const SECRET = /"(password|old|new|code)": ?"(?:[^"\\]|\\.)*"/g; // never show passwords or recovery codes
+    function logWire(dir, line) {
+      if (wirePaused) return;
+      let type = '?';
+      try { type = JSON.parse(line).type; } catch { }
+      // keep at most 300 characters of each line: file pieces are 48 KB each
+      wire.push({ dir, type, time: new Date(), size: new TextEncoder().encode(line).length + 1, line: line.replace(SECRET, '"$1":"***"').slice(0, 300) });
+      if (wire.length > 300) wire.shift();
+      if (!$('wireView').hidden) drawWire();
+    }
+    function drawWire() {
+      const box = $('wireList'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+      const quiet = $('wireQuiet').checked;
+      box.replaceChildren(...wire.filter(w => !quiet || (w.type !== 'ping' && w.type !== 'pong')).slice(-150).map(w => {
+        const li = el('li');
+        const t = w.time.toTimeString().slice(0, 8) + '.' + String(w.time.getMilliseconds()).padStart(3, '0');
+        li.append(el('span', 'time', t), el('span', 'dir', w.dir), el('b', '', w.type), el('span', 'time', `${w.size} B`),
+          el('code', '', w.line.length >= 300 ? w.line + '…' : w.line));
+        return li;
+      }));
+      if (atBottom) box.scrollTop = box.scrollHeight;
+    }
+    $('wireBtn').onclick = () => { $('statsView').hidden = true; $('wireView').hidden = false; drawWire(); };
+    $('wireBack').onclick = () => { $('wireView').hidden = true; $('statsView').hidden = false; };
+    $('wireQuiet').onchange = drawWire;
+    $('wirePause').onclick = () => { wirePaused = !wirePaused; $('wirePause').textContent = wirePaused ? 'resume' : 'pause'; };
+    $('wireClear').onclick = () => { wire.length = 0; drawWire(); };
 
     $('logoutBtn').onclick = async () => {
       await post('/logout?sid=' + stopConnection(), {}).catch(() => { }); // closes our TCP connection; the room sees "left"
