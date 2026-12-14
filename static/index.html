@@ -1548,6 +1548,8 @@
         pins[viewKey()] = m.pinned; drawPin();
       } else if (m.type === 'pinned') {
         pins[m.key] = m.message; drawPin();
+      } else if (m.type === 'announce') {
+        note('📢 Server: ' + m.text);
       } else if (m.type === 'presence') {
         seen[m.name] = m; drawStatus();
       } else if (m.type === 'read' && m.by === dmWith) { // they read my private messages: ✓ becomes ✓✓

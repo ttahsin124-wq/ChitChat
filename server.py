@@ -44,12 +44,15 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | stats (online, connections, accounts, messages, rooms, bytes_in, bytes_out, uptime)
                      | unread (room: a new message in a room I'm not in) | colors ({name: color}) | blocked (names)
                      | pictures ({name: base64 JPEG, or null once removed}) | call (from, data)
+                     | announce (text: typed by whoever runs the server, see CONSOLE below)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
 crosses the network in plain text.
 
 Run:  python server.py [host] [port]     (host 0.0.0.0 lets other machines on the LAN join)
+
+CONSOLE: while it runs, type in the server's terminal: help | who | rooms | stats | say <text> | kick <name>
 """
 import base64
 import json
@@ -867,6 +870,40 @@ class ChatServer:
         me.send(type="stats", online=online, connections=connections, accounts=accounts, messages=messages,
                 rooms=rooms, bytes_in=bytes_in, bytes_out=bytes_out, uptime=round(time.time() - self.started))
 
+    def console_command(self, line):
+        """One line typed in the server's terminal. Returns what to print back."""
+        cmd, _, arg = line.strip().partition(" ")
+        arg = arg.strip()
+        with self.lock:
+            online = sorted(self.clients, key=lambda c: c.name.lower())
+        if cmd in ("", "help"):
+            return "commands: who | rooms | stats | say <text> | kick <name>"
+        if cmd == "who":
+            return "\n".join(f"{c.name}  in {c.room or 'a private chat'}" for c in online) or "nobody is online"
+        if cmd == "rooms":
+            counts = {r: sum(c.room == r for c in online) for r in self.rooms}
+            return "\n".join(f"#{r}  {n} here" for r, n in counts.items())
+        if cmd == "stats":
+            accounts, messages = self.db.counts()
+            return (f"{len(online)} online, {self.connections} connections, {accounts} accounts, "
+                    f"{messages} messages, up {round(time.time() - self.started)} s")
+        if cmd == "say" and arg:
+            for c in online:
+                c.send(type="announce", text=arg[:500])
+            return f"sent to {len(online)} people"
+        if cmd == "kick" and arg:
+            target = next((c for c in online if c.name.lower() == arg.lower()), None)
+            if not target:
+                return f"{arg} isn't online"
+            # replaced=True in the message stops their app from reconnecting by itself
+            target.send(type="error", text="The server disconnected you", replaced=True)
+            try:
+                target.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            return f"kicked {target.name}"
+        return f"unknown command: {line.strip()} (type help)"
+
     def room_event(self, room, text):
         with self.lock:
             members = [c for c in self.clients if c.room == room]
@@ -892,7 +929,12 @@ if __name__ == "__main__":
     host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 55555
     server = ChatServer(host, port)
-    print(f"ChitChat server listening on {host}:{server.port}  (Ctrl+C to stop)")
+    print(f"ChitChat server listening on {host}:{server.port}  (Ctrl+C to stop, type help for commands)")
+
+    def console():
+        for line in sys.stdin:  # ends quietly when stdin closes (e.g. run in the background)
+            print(server.console_command(line), flush=True)
+    threading.Thread(target=console, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

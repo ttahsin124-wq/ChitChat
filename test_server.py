@@ -568,6 +568,23 @@ class ChatTest(unittest.TestCase):
         gia.send(type="call", to="hux", data={"kind": "offer"})
         self.assertEqual(gia.until("error")["text"], "hux isn't accepting calls from you")
 
+    def test_server_console(self):
+        kel, lux = self.peer("kel"), self.peer("lux")
+        for p in (kel, lux):
+            p.until("joined")
+        run = self.server.console_command
+        self.assertIn("kick", run("help"))
+        self.assertIn("kel  in lobby", run("who"))
+        self.assertIn("#lobby", run("rooms"))
+        self.assertIn("online", run("stats"))
+        run("say maintenance at 5")
+        self.assertEqual(lux.until("announce")["text"], "maintenance at 5")
+        self.assertEqual(run("kick nobody-z"), "nobody-z isn't online")
+        self.assertEqual(run("kick LUX"), "kicked lux")
+        self.assertTrue(lux.until("error")["replaced"])
+        self.assertEqual(lux.lines.readline(), b"")  # connection closed
+        self.assertIn("unknown command", run("dance"))
+
     def test_encrypted_private_messages(self):
         eve, fox = self.peer("eve"), self.peer("fox")
         for p in (eve, fox):
