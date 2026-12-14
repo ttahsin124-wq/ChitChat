@@ -367,6 +367,22 @@ class ChatTest(unittest.TestCase):
         history = tim.until("joined", room="lobby")["history"]
         self.assertEqual(next(m for m in history if m["id"] == poll["id"])["poll"]["votes"], [[], ["sue"]])
 
+    def test_older_messages_page_by_page(self):
+        olda, oldb = self.peer("olda"), self.peer("oldb")
+        olda.until("joined")
+        oldb.until("joined")
+        key = "dm:olda|oldb"
+        ids = [self.server.db.save_message(key, "olda", f"old {n}", time.time()) for n in range(60)]
+        olda.send(type="dm_open", **{"with": "oldb"})
+        newest = olda.until("dm_history")["messages"]
+        self.assertEqual([m["id"] for m in newest], ids[10:])  # the last 50
+        olda.send(type="older", **{"with": "oldb"}, before=newest[0]["id"])
+        older = olda.until("older")
+        self.assertEqual((older["key"], [m["id"] for m in older["messages"]]), (key, ids[:10]))
+        self.assertEqual(older["messages"][0]["to"], "oldb")
+        oldb.send(type="older", before=ids[0])  # oldb's room (lobby): only messages older than that id
+        self.assertTrue(all(m["id"] < ids[0] for m in oldb.until("older")["messages"]))
+
     def test_disappearing_messages(self):
         gonea, goneb = self.peer("gonea"), self.peer("goneb")
         gonea.until("joined")

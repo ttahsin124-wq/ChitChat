@@ -1648,6 +1648,8 @@
         pins[viewKey()] = m.pinned; drawPin();
       } else if (m.type === 'pinned') {
         pins[m.key] = m.message; drawPin();
+      } else if (m.type === 'older' && m.key === viewKey()) {
+        gotOlder(m);
       } else if (m.type === 'announce') {
         note('📢 Server: ' + m.text);
       } else if (m.type === 'presence') {
@@ -1996,7 +1998,7 @@
     $('pinBar').onclick = () => jumpTo(pins[viewKey()]?.id);
     function jumpTo(id) { // scroll to a message and make it glow for a moment
       const li = document.querySelector(`#messages li[data-id="${id}"]`);
-      if (!li) return note('That message is older than the 50 shown here');
+      if (!li) return note('That message is further up: scroll up to load older messages');
       li.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' });
       li.classList.add('flash');
       setTimeout(() => li.classList.remove('flash'), 1500);
@@ -2260,7 +2262,7 @@
 
     function showRoom() {
       clearTyping(); stopEdit(); stopReply(); closeFind();
-      dmWith = null;
+      dmWith = null; olderDone = false;
       drawStatus(); drawPin();
       $('roomName').textContent = `[#${current}]`;
       $('msgInput').placeholder = 'message';
@@ -2271,7 +2273,7 @@
     }
     function openDm(name) {
       clearTyping(); stopEdit(); stopReply(); closeFind();
-      dmWith = name;
+      dmWith = name; olderDone = false;
       unread.delete(name);
       $('roomName').textContent = `[@${name}]`;
       drawStatus(); drawPin();
@@ -2289,6 +2291,7 @@
       const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       box.append(li);
       if (atBottom) box.scrollTop = box.scrollHeight;
+      return li;
     }
     const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // must match the server's list
     const tool = (label, onclick) => Object.assign(el('button', 'tool', label), { type: 'button', onclick });
@@ -2356,7 +2359,7 @@
       }
       li.append(palette, el('div', 'reacts'));
       drawReactions(li, m.reactions);
-      push(li);
+      return push(li);
     }
 
     const react = (id, emoji) => send({ type: 'react', id, emoji });
@@ -2364,6 +2367,24 @@
       const s = Math.max(0, ts - Date.now() / 1000);
       return s < 60 ? `${Math.ceil(s)} s` : s < 3600 ? `${Math.ceil(s / 60)} min` : s < 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
     };
+
+    // ---- older messages: scrolling to the top asks the server for the 50 before the oldest one shown ----
+    let olderDone = false, olderAsked = 0;
+    $('messages').addEventListener('scroll', () => {
+      const box = $('messages'), first = box.querySelector('li[data-id]');
+      if (box.scrollTop > 40 || olderDone || !first || Date.now() - olderAsked < 1000) return;
+      olderAsked = Date.now();
+      send({ type: 'older', with: dmWith, before: Number(first.dataset.id) });
+    });
+    function gotOlder(m) {
+      olderAsked = 0;
+      if (m.messages.length < 50) olderDone = true;
+      if (!m.messages.length) return;
+      if (!dmWith) roomLog.unshift(...m.messages);
+      const box = $('messages'), anchor = box.querySelector('li[data-id]'), height = box.scrollHeight;
+      m.messages.forEach(x => box.insertBefore(addMsg(x), anchor)); // oldest first, all above what was there
+      box.scrollTop += box.scrollHeight - height; // keep what you were reading in place
+    }
 
     // ---- disappearing messages: the ⏱ pick applies to everything I send until I change it ----
     const ttl = () => Number($('ttlPick').value) || undefined;

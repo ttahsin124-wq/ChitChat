@@ -34,6 +34,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"picture","data":<base64 JPEG, or "" to remove>}  (profile picture)
                      {"type":"call","to":..,"data":{..}}  (voice call setup: passed to that person as-is)
                      msg, dm and file_start may add "ttl": one of TTLS seconds (a disappearing message)
+                     {"type":"older","with"?,"before":id}  (50 more messages older than `before`, scrolling up)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -273,6 +274,8 @@ class ChatServer:
                     self.delete_room(me)
                 elif msg.get("type") == "find":
                     self.find(me, str(msg.get("q", "")), str(msg.get("with") or ""))
+                elif msg.get("type") == "older":
+                    self.older(me, str(msg.get("with") or ""), as_int(msg.get("before")))
                 elif msg.get("type") == "pin":
                     self.pin(me, as_int(msg.get("id")))
                 elif msg.get("type") == "group":
@@ -542,15 +545,31 @@ class ChatServer:
             for c in targets:
                 c.send(type="read", by=me.name)
 
-    def load(self, key):
-        """The saved messages of a room (or private chat) as dicts ready to send."""
-        rows = self.db.recent_messages(key)
+    def load(self, key, before=None):
+        """The saved messages of a room (or private chat) as dicts ready to send: the newest 50,
+        or the 50 just older than message id `before`."""
+        rows = self.db.recent_messages(key, before=before)
         reactions = self.db.reactions_for([row[0] for row in rows])
         polls = self.db.polls_for([row[0] for row in rows])
         return [{"id": i, "from": sender, "text": text, "ts": ts, "edited": bool(edited), "seen": bool(seen),
                  "reactions": reactions.get(i, {}), "reply": self.quote(key, reply_to),
                  "file": file_id and self.db.file_info(file_id), "poll": polls.get(i), "expires": expires}
                 for i, sender, text, ts, edited, seen, reply_to, file_id, expires in rows]
+
+    def older(self, me, other, before):
+        """Scrolling up: the 50 messages before `before` in my room, or in my private chat with `other`."""
+        other = other and self.db.find_name(other)
+        key = dm_key(me.name, other) if other else me.room
+        if not key or not before:
+            return
+        messages = self.load(key, before)
+        for m in messages:
+            m["type"] = "dm" if other else "msg"
+            if other:
+                m["to"] = other if m["from"] == me.name else me.name
+            else:
+                m["room"] = key
+        me.send(type="older", key=key, messages=messages)
 
     # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----
     def file_start(self, me, msg):
