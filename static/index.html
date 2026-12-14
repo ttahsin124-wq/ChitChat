@@ -268,6 +268,30 @@
       margin-top: 2px
     }
 
+    /* video call: the other person large, me small in the corner */
+    #videoBox {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 18; /* under the call screen (19) */
+      width: min(360px, 60vw)
+    }
+
+    #videoBox video {
+      display: block;
+      width: 100%;
+      border-radius: 12px;
+      background: #000
+    }
+
+    #videoBox #localVideo {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      width: 30%;
+      border: 1px solid var(--line)
+    }
+
     .text a {
       color: var(--accent);
       text-decoration: underline;
@@ -1456,6 +1480,7 @@
         <p class="typing owner-links" id="chatLinks" hidden><!-- for everyone else: leave a group, block in a private chat -->
           <button type="button" class="link" id="leaveBtn">leave group</button>
           <button type="button" class="link" id="callBtn">📞 call</button>
+          <button type="button" class="link" id="videoBtn">🎥 video call</button>
           <button type="button" class="link" id="blockBtn">block</button>
         </p>
         <p class="typing owner-links" id="callBar" hidden role="status"><span id="callText"></span>
@@ -1855,7 +1880,7 @@
       const canLeave = !dmWith && roomOwner !== me && (privateRooms.has(current) || groupRooms.has(current));
       $('leaveBtn').hidden = !canLeave;
       $('leaveBtn').textContent = groupRooms.has(current) ? 'leave group' : 'leave room';
-      $('blockBtn').hidden = $('callBtn').hidden = !dmWith;
+      $('blockBtn').hidden = $('callBtn').hidden = $('videoBtn').hidden = !dmWith;
       if (dmWith) $('callBtn').textContent = `📞 call ${dmWith}`;
       if (dmWith) $('blockBtn').textContent = blocked.has(dmWith) ? `unblock ${dmWith}` : `block ${dmWith}`;
       $('chatLinks').hidden = !canLeave && !dmWith;
@@ -2567,12 +2592,21 @@
       $('callScreen').hidden = true;
       stopRing();
     }
-    async function openLine(peer) { // microphone + a peer connection that reports its own progress
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    async function openLine(peer, video) { // microphone (and camera) + a peer connection that reports its own progress
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+      } catch (err) {
+        if (!video) throw err;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true }); // no camera: still talk
+        note('No camera: this call is voice only', true);
+      }
+      if (stream.getVideoTracks().length) { $('localVideo').srcObject = stream; $('videoBox').hidden = false; }
       const pc = new RTCPeerConnection({ iceServers: [] });
       stream.getTracks().forEach(t => pc.addTrack(t, stream));
       pc.onicecandidate = e => e.candidate && signal(peer, { kind: 'ice', candidate: e.candidate.toJSON() });
       pc.ontrack = e => {
+        if (e.track.kind === 'video') { $('remoteVideo').srcObject = e.streams[0]; $('videoBox').hidden = false; return; }
         $('callAudio').srcObject = e.streams[0];
         $('callAudio').play().catch(() => note('Click anywhere on the page to hear the call', true));
       };
@@ -2602,25 +2636,28 @@
       call.stream.getTracks().forEach(t => t.stop()); // microphone off
       call.pc.close();
       call = null;
-      $('callAudio').srcObject = null;
+      $('callAudio').srcObject = $('remoteVideo').srcObject = $('localVideo').srcObject = null;
+      $('videoBox').hidden = true;
       $('callBar').hidden = true;
       hideScreen();
       if (reason) note(reason);
     }
-    $('callBtn').onclick = async () => {
+    async function startCall(video) {
       if (call) return note('You are already on a call', true);
       const peer = dmWith;
       try {
-        const pc = await openLine(peer);
-        showScreen(peer, 'calling…', false);
+        const pc = await openLine(peer, video);
+        showScreen(peer, video ? 'video calling…' : 'calling…', false);
         ring(false);
         await pc.setLocalDescription(await pc.createOffer());
-        signal(peer, { kind: 'offer', sdp: pc.localDescription.sdp });
+        signal(peer, { kind: 'offer', sdp: pc.localDescription.sdp, video });
       } catch {
         endCall();
         note('No microphone: allow it for this page in the browser', true);
       }
-    };
+    }
+    $('callBtn').onclick = () => startCall(false);
+    $('videoBtn').onclick = () => startCall(true);
     $('hangupBtn').onclick = () => {
       if (call) signal(call.peer, { kind: 'hangup' });
       endCall('Call ended');
@@ -2631,8 +2668,8 @@
       if (data.kind === 'offer') {
         if (call || incoming) return signal(from, { kind: 'busy' });
         earlyIce[from] = [];
-        incoming = { from, sdp: data.sdp, timeout: setTimeout(() => decline(`Missed call from ${from}`), 30000) };
-        showScreen(from, 'is calling you…', true);
+        incoming = { from, sdp: data.sdp, video: !!data.video, timeout: setTimeout(() => decline(`Missed call from ${from}`), 30000) };
+        showScreen(from, data.video ? 'is video calling you…' : 'is calling you…', true);
         ring(true);
         return;
       }
@@ -2665,7 +2702,7 @@
     }
     $('declineBtn').onclick = () => incoming ? decline() : $('hangupBtn').onclick();
     $('answerBtn').onclick = async () => {
-      const { from, sdp, timeout } = incoming;
+      const { from, sdp, video, timeout } = incoming;
       clearTimeout(timeout);
       incoming = null;
       stopRing();
@@ -2673,7 +2710,7 @@
       $('answerWrap').hidden = true;
       $('declineText').textContent = 'hang up';
       try {
-        const pc = await openLine(from);
+        const pc = await openLine(from, video); // a video call is answered with my camera too
         await pc.setRemoteDescription({ type: 'offer', sdp });
         await ready();
         await pc.setLocalDescription(await pc.createAnswer());
@@ -3172,6 +3209,10 @@
         <label><button type="button" id="declineBtn">✕</button><span id="declineText">decline</span></label>
       </div>
     </div>
+  </div>
+  <div id="videoBox" hidden><!-- muted: the call's sound plays through callAudio -->
+    <video id="remoteVideo" autoplay playsinline muted aria-label="The other person's camera"></video>
+    <video id="localVideo" autoplay playsinline muted aria-label="Your camera"></video>
   </div>
 </body>
 
