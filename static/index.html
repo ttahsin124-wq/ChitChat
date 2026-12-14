@@ -855,6 +855,7 @@
     #forgotBtn,
     #logoutBtn,
     #statsBtn,
+    #exportBtn,
     #savedBtn,
     #accountBtn {
       margin-left: 14px
@@ -1454,6 +1455,7 @@
           <span>
             <span id="ping" role="status" title="Round trip to the chat server and back"></span>
             <button type="button" class="link" id="findBtn" aria-expanded="false">search</button>
+            <button type="button" class="link" id="exportBtn">export</button>
             <button type="button" class="link" id="savedBtn" aria-expanded="false">saved</button>
             <button type="button" class="link" id="statsBtn">stats</button>
             <button type="button" class="link" id="accountBtn">account</button>
@@ -1768,6 +1770,8 @@
       } else if (m.type === 'scheduled') {
         scheduled = m.items;
         $('laterBtn').title = scheduled.length ? `${scheduled.length} scheduled: click with nothing typed to see them` : '';
+      } else if (m.type === 'export') {
+        saveExport(m);
       } else if (m.type === 'saved') {
         saved = m.messages; drawSaved();
       } else if (m.type === 'announce') {
@@ -2843,6 +2847,25 @@
       send({ type: 'schedule', text: to ? await encryptFor(to, text) : text, to, at: at.getTime() / 1000 });
       note(`🕒 Will be sent ${when(at.getTime() / 1000)}`);
     };
+
+    // ---- export: the whole chat on screen as a .txt file (private messages are decrypted here first) ----
+    $('exportBtn').onclick = () => send({ type: 'export', with: dmWith });
+    async function saveExport(m) {
+      const other = m.key.startsWith('dm:') ? m.key.slice(3).split('|').find(n => n !== me.toLowerCase()) : null;
+      const peer = other && (dmWith?.toLowerCase() === other ? dmWith : other);
+      const lines = await Promise.all(m.messages.map(async x => {
+        const text = x.file ? `[file: ${x.file}]` : !x.text.startsWith('e2e:') ? x.text
+          : await decryptFrom(peer, x.text) ?? "[encrypted: this browser doesn't hold its key]";
+        return `[${new Date(x.ts * 1000).toLocaleString()}] ${x.from}: ${text}`;
+      }));
+      const title = peer ? `private chat with ${peer}` : `#${m.key}`;
+      const file = new Blob([`ChitChat: ${title}\nexported ${new Date().toLocaleString()}, ${m.messages.length} messages\n\n${lines.join('\n')}\n`],
+        { type: 'text/plain;charset=utf-8' });
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: `chitchat-${peer || m.key}-${new Date().toISOString().slice(0, 10)}.txt` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      note(`Exported ${m.messages.length} messages`);
+    }
 
     // ---- end-to-end encryption for private chats ----
     // Each browser makes an ECDH (P-256) key pair and keeps the private half in localStorage; the server only gets

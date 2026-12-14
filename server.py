@@ -38,6 +38,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      {"type":"seen","id":..}  (who has seen this room message)
                      {"type":"star","id":..}  (save a message for later; again to unsave)
                      {"type":"schedule","text":..,"at":<Unix time, within 7 days>,"to"?}  /  {"type":"unschedule","id":..}
+                     {"type":"export","with"?}  (every message of my room, or my private chat with someone)
                      {"type":"gcall","on":true|false}  (join the voice call of the group I'm in, or leave it; its
                      setup goes through "call" with "g": the group, between people in that call only)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
@@ -54,6 +55,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      | announce (text: typed by whoever runs the server, see CONSOLE below)
                      | mention (room, from, text: someone wrote @me in a room I'm not in) | older (key, messages)
                      | seen_by (id, names) | saved (messages I saved, each with where: "#room" or a name)
+                     | scheduled (items: my messages waiting to be sent) | export (key, messages) | gcall (room, members)
                      (rooms also carries unread: {room: count})
 
 Every connection is wrapped in TLS (cert.pem + key.pem next to this file), so chat text never
@@ -299,6 +301,8 @@ class ChatServer:
                 elif msg.get("type") == "unschedule":
                     self.db.delete_scheduled(as_int(msg.get("id")), me.name)
                     self.send_scheduled(me)
+                elif msg.get("type") == "export":
+                    self.export(me, str(msg.get("with") or ""))
                 elif msg.get("type") == "gcall":
                     self.group_call(me, msg.get("on") is True)
                 elif msg.get("type") == "older":
@@ -657,6 +661,17 @@ class ChatServer:
                 self.chat(me, text, room=target[1:])
             for c in online:
                 self.send_scheduled(c)
+
+    def export(self, me, other):
+        """Every message (up to 5000) of my room or my private chat with `other`, for a download."""
+        other = other and self.db.find_name(other)
+        key = dm_key(me.name, other) if other else me.room
+        if not key or not self.can_see(me, key):
+            return
+        rows = self.db.recent_messages(key, limit=5000)
+        me.send(type="export", key=key, messages=[
+            {"from": sender, "text": text, "ts": ts, "file": file_id and (self.db.file_info(file_id) or {}).get("name")}
+            for _, sender, text, ts, _, _, _, file_id, _ in rows])
 
     # ---- group voice calls: the server keeps who is in each group's call; the sound goes browser to browser ----
     def group_call(self, me, on):

@@ -459,6 +459,16 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(schb.until("dm", text="later, privately")["from"], "scha")
         self.assertEqual(scha.until("scheduled")["items"], [])
 
+    def test_export_a_whole_chat(self):
+        expa, expb = self.peer("expa"), self.peer("expb")
+        expa.until("joined")
+        expb.until("joined")
+        for n in range(60):  # more than the 50 a chat opens with
+            self.server.db.save_message("dm:expa|expb", "expb", f"line {n}", time.time())
+        expa.send(type="export", **{"with": "expb"})
+        got = expa.until("export")
+        self.assertEqual((got["key"], len(got["messages"]), got["messages"][-1]["text"]), ("dm:expa|expb", 60, "line 59"))
+
     def test_group_call_members_and_setup(self):
         gca, gcb, gcc = self.peer("gca"), self.peer("gcb"), self.peer("gcc")
         for p in (gca, gcb, gcc):
