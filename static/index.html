@@ -756,14 +756,16 @@
       color: var(--accent)
     }
 
-    #foundList {
+    #foundList,
+    #savedList {
       list-style: none;
       max-height: 160px;
       overflow-y: auto;
       margin-bottom: 8px
     }
 
-    #foundList button {
+    #foundList button,
+    #savedList button {
       display: block;
       width: 100%;
       text-align: left;
@@ -776,13 +778,15 @@
       text-overflow: ellipsis
     }
 
-    #foundList button:hover {
+    #foundList button:hover,
+    #savedList button:hover {
       color: var(--accent)
     }
 
     #forgotBtn,
     #logoutBtn,
     #statsBtn,
+    #savedBtn,
     #accountBtn {
       margin-left: 14px
     }
@@ -1381,6 +1385,7 @@
           <span>
             <span id="ping" role="status" title="Round trip to the chat server and back"></span>
             <button type="button" class="link" id="findBtn" aria-expanded="false">search</button>
+            <button type="button" class="link" id="savedBtn" aria-expanded="false">saved</button>
             <button type="button" class="link" id="statsBtn">stats</button>
             <button type="button" class="link" id="accountBtn">account</button>
             <button type="button" class="link" id="logoutBtn" data-cursor="bye">log out</button>
@@ -1391,6 +1396,9 @@
           <form id="findMsgForm" class="prompt" role="search"><span>⌕</span><input id="findMsgInput" maxlength="50"
               placeholder="search this chat" aria-label="Search messages in this chat" autocomplete="off"></form>
           <ol id="foundList" aria-live="polite"></ol>
+        </div>
+        <div id="savedBar" hidden><!-- messages I saved, from any chat -->
+          <ol id="savedList" aria-live="polite"></ol>
         </div>
         <div id="ownerBar" hidden><!-- tools for the owner of the room on screen -->
           <form id="inviteForm" class="prompt"><span>+</span><input id="inviteInput" maxlength="16"
@@ -1635,6 +1643,7 @@
         roomOwner = m.owner; muted = new Set(m.muted); pins[m.room] = m.pinned;
         roomLog = [...m.history];
         showRoom(); fx.burst(1.4);
+        jumpPending();
         if (resume) { // signed in again after a drop: the server put us in the lobby; go back where we were
           if (resume.room && resume.room !== m.room) { send({ type: 'join', room: resume.room }); resume.room = null; }
           else { if (resume.dm) openDm(resume.dm); resume = null; }
@@ -1665,6 +1674,7 @@
       } else if (m.type === 'dm_history' && (peerKeys[m.with] = m.key, m.with === dmWith)) { // keep their key either way
         $('messages').replaceChildren(el('li', 'sys', `— private chat with ${m.with}. Click a room to go back.`));
         m.messages.forEach(addMsg);
+        jumpPending();
         seen[m.with] = m; drawStatus();
         pins[viewKey()] = m.pinned; drawPin();
       } else if (m.type === 'pinned') {
@@ -1679,6 +1689,8 @@
         const li = document.querySelector(`#messages li[data-id="${m.id}"]`);
         if (li) (li.querySelector('.seenby') || li.appendChild(el('p', 'seenby'))).textContent =
           m.names.length ? `👁 seen by ${m.names.join(', ')}` : '👁 nobody has seen it yet';
+      } else if (m.type === 'saved') {
+        saved = m.messages; drawSaved();
       } else if (m.type === 'announce') {
         note('📢 Server: ' + m.text);
       } else if (m.type === 'presence') {
@@ -1706,6 +1718,7 @@
         } else {
           roomLog = roomLog.filter(e => e.id !== m.id);
           if (li) li.remove();
+          saved = saved.filter(s => s.id !== m.id); drawSaved(); // a disappearing or deleted message leaves the saved list too
           for (const key in pins) if (pins[key]?.id === m.id) pins[key] = null; // a deleted message is unpinned too
           drawPin();
           if (editingId === m.id) stopEdit();
@@ -2360,6 +2373,9 @@
           const to = prompt("Forward to: a person's name, or #room")?.trim();
           if (to) { send({ type: 'forward', id: m.id, to }); note(`Forwarded to ${to}`); }
         })]);
+      const starTool = tool(isSaved(m.id) ? 'unsave' : 'save', () => send({ type: 'star', id: m.id }));
+      starTool.dataset.star = m.id; // lets the label follow saves
+      tools.append(starTool);
       if (m.type === 'msg' && m.from === me && groupRooms.has(current)) tools.append(tool('seen by', () => send({ type: 'seen', id: m.id })));
       if (canPin(m)) {
         const pinTool = tool(pins[viewKey()]?.id === m.id ? 'unpin' : 'pin', () => send({ type: 'pin', id: m.id }));
@@ -2425,6 +2441,38 @@
       m.messages.forEach(x => box.insertBefore(addMsg(x), anchor)); // oldest first, all above what was there
       box.scrollTop += box.scrollHeight - height; // keep what you were reading in place
     }
+
+    // ---- saved messages: "save" on any message, listed under "saved" in the header ----
+    let saved = [], pendingJump = null;
+    const isSaved = id => saved.some(s => s.id === id);
+    function drawSaved() {
+      document.querySelectorAll('[data-star]').forEach(t => t.textContent = isSaved(Number(t.dataset.star)) ? 'unsave' : 'save');
+      if (!saved.length) return $('savedList').replaceChildren(el('li', 'hint', 'nothing saved yet: click "save" on a message'));
+      $('savedList').replaceChildren(...saved.map(s => {
+        const when = new Date(s.ts * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+        const what = s.file ? `📎 ${s.file.name}` : s.text.startsWith('e2e:') ? '🔒 encrypted message' : s.text;
+        const item = el('button', '', `${s.where[0] === '#' ? s.where : '@' + s.where} · ${s.from} · ${when} — ${what}`);
+        item.type = 'button';
+        item.onclick = () => { // go to that chat, then to the message
+          const room = s.where[0] === '#' ? s.where.slice(1) : null;
+          if (room ? room === current && !dmWith : s.where === dmWith) return jumpTo(s.id);
+          pendingJump = s.id;
+          if (room) room === current ? (showRoom(), jumpPending()) : join(room); else openDm(s.where);
+        };
+        const row = el('li');
+        row.append(item);
+        return row;
+      }));
+    }
+    function jumpPending() {
+      if (pendingJump) { const id = pendingJump; pendingJump = null; setTimeout(() => jumpTo(id), 50); }
+    }
+    $('savedBtn').onclick = () => {
+      const open = $('savedBar').hidden;
+      $('savedBar').hidden = !open;
+      $('savedBtn').setAttribute('aria-expanded', open);
+      if (open) drawSaved();
+    };
 
     // ---- disappearing messages: the ⏱ pick applies to everything I send until I change it ----
     const ttl = () => Number($('ttlPick').value) || undefined;

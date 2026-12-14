@@ -36,6 +36,7 @@ classic recv(1024) bug where two messages arrive glued together or one arrives s
                      msg, dm and file_start may add "ttl": one of TTLS seconds (a disappearing message)
                      {"type":"older","with"?,"before":id}  (50 more messages older than `before`, scrolling up)
                      {"type":"seen","id":..}  (who has seen this room message)
+                     {"type":"star","id":..}  (save a message for later; again to unsave)
                      {"type":"pubkey","key":<base64 P-256 public key>}  (end-to-end encryption: dm_history
                      then carries the other person's key; encrypted private texts start with "e2e:")
   server -> client   welcome | error | joined (+history) | msg | system (+users) | rooms | dm | dm_history | typing | edited | deleted | search_results | reactions
@@ -223,6 +224,7 @@ class ChatServer:
             # shortcut: everyone's picture at sign-in (~10 KB each) is fine for a class-sized server; fetch on demand if it grows
             me.send(type="pictures", pictures={n: base64.b64encode(p).decode() for n, p in self.db.pictures().items()})
             me.send(type="blocked", names=self.db.blocked_by(name))
+            self.send_saved(me)
             self.join(me, "lobby")
             self.announce(name)
             while (msg := read(lines, me)) is not None:
@@ -282,6 +284,8 @@ class ChatServer:
                     self.older(me, str(msg.get("with") or ""), as_int(msg.get("before")))
                 elif msg.get("type") == "seen":
                     self.seen_by(me, as_int(msg.get("id")))
+                elif msg.get("type") == "star":
+                    self.star(me, as_int(msg.get("id")))
                 elif msg.get("type") == "pin":
                     self.pin(me, as_int(msg.get("id")))
                 elif msg.get("type") == "group":
@@ -590,6 +594,29 @@ class ChatServer:
             here = {c.name for c in self.clients if c.room == room}
         names = sorted((set(self.db.readers(room, msg_id)) | here) - {sender}, key=str.lower)
         me.send(type="seen_by", id=msg_id, names=names)
+
+    def star(self, me, msg_id):
+        """Save a message I can see for later, or unsave it."""
+        found = self.db.get_message(msg_id) if msg_id else None
+        if not found or not self.can_see(me, found[0]):
+            return me.send(type="error", text="No such message")
+        self.db.toggle_star(me.name, msg_id)
+        self.send_saved(me)
+
+    def send_saved(self, me):
+        """My saved messages (only those I can still see: not from a group I left)."""
+        result = []
+        for i, key, sender, text, ts, file_id in self.db.starred(me.name):
+            if not self.can_see(me, key):
+                continue
+            if key.startswith("dm:"):
+                other = next((n for n in key[3:].split("|") if n != me.name.lower()), me.name.lower())
+                where = self.db.find_name(other) or other
+            else:
+                where = "#" + key
+            result.append({"id": i, "where": where, "from": sender, "text": text[:4000], "ts": ts,
+                           "file": file_id and self.db.file_info(file_id)})
+        me.send(type="saved", messages=result)
 
     # ---- files: they arrive in pieces (file_start, file_chunk..., file_end) and leave the same way ----
     def file_start(self, me, msg):

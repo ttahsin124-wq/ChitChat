@@ -422,6 +422,23 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(gonea.until("deleted")["id"], msg["id"])
         self.assertIsNone(self.server.db.get_message(msg["id"]))
 
+    def test_save_messages(self):
+        stara, starb = self.peer("stara"), self.peer("starb")
+        self.assertEqual(stara.until("saved")["messages"], [])
+        stara.until("joined")
+        starb.until("joined")
+        starb.send(type="dm", to="stara", text="keep this")
+        msg = stara.until("dm", text="keep this")
+        stara.send(type="star", id=msg["id"])
+        saved = stara.until("saved")["messages"]
+        self.assertEqual([(s["id"], s["where"], s["from"], s["text"]) for s in saved], [(msg["id"], "starb", "starb", "keep this")])
+        stara.send(type="star", id=msg["id"])  # again: unsaved
+        self.assertEqual(stara.until("saved")["messages"], [])
+        starc = self.peer("starc")
+        starc.until("joined")
+        starc.send(type="star", id=msg["id"])  # someone else's private chat
+        self.assertEqual(starc.until("error")["text"], "No such message")
+
     def test_register_rules(self):
         self.peer("dave").until("welcome")
         self.assertEqual(self.peer("dave").until("error")["text"], "That email is already registered")

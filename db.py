@@ -75,6 +75,10 @@ class Database:
         self.add_column("messages", "file_id INTEGER")  # a shared file (NULL = plain text message)
         self.add_column("messages", "expires REAL")  # disappearing message: deleted at this Unix time (NULL = kept)
         self.query("CREATE INDEX IF NOT EXISTS messages_expiring ON messages (expires) WHERE expires IS NOT NULL")
+        self.query("""CREATE TABLE IF NOT EXISTS stars (
+                          user       TEXT NOT NULL,
+                          message_id INTEGER NOT NULL,
+                          PRIMARY KEY (user, message_id))""")  # messages each person saved for later
         self.query("""CREATE TABLE IF NOT EXISTS files (
                           id   INTEGER PRIMARY KEY,
                           name TEXT NOT NULL,
@@ -256,7 +260,7 @@ class Database:
         """Remove a room and everything said in it, all at once."""
         with self.lock, self.conn:
             in_room = "SELECT id FROM messages WHERE room = ?"
-            for table in ("reactions", "polls", "votes"):
+            for table in ("reactions", "polls", "votes", "stars"):
                 self.conn.execute(f"DELETE FROM {table} WHERE message_id IN ({in_room})", (name,))
             self.conn.execute("DELETE FROM files WHERE id IN (SELECT file_id FROM messages WHERE room = ?)", (name,))
             for sql in ("DELETE FROM messages WHERE room = ?", "DELETE FROM members WHERE room = ?",
@@ -347,6 +351,7 @@ class Database:
             self.conn.execute("DELETE FROM pins WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM polls WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM votes WHERE message_id = ?", (msg_id,))
+            self.conn.execute("DELETE FROM stars WHERE message_id = ?", (msg_id,))
             self.conn.execute("DELETE FROM files WHERE id = (SELECT file_id FROM messages WHERE id = ?)", (msg_id,))
             self.conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
 
@@ -405,6 +410,18 @@ class Database:
             if not self.conn.execute("DELETE FROM votes WHERE message_id = ? AND user = ? AND choice = ?",
                                      (msg_id, user, choice)).rowcount:
                 self.conn.execute("INSERT OR REPLACE INTO votes VALUES (?, ?, ?)", (msg_id, user, choice))
+
+    # ---- saved (starred) messages ----
+    def toggle_star(self, user, msg_id):
+        with self.lock, self.conn:
+            if not self.conn.execute("DELETE FROM stars WHERE user = ? AND message_id = ?", (user, msg_id)).rowcount:
+                self.conn.execute("INSERT INTO stars VALUES (?, ?)", (user, msg_id))
+
+    def starred(self, user, limit=100):
+        """The messages `user` saved, newest save first, as (id, room, sender, text, ts, file_id)."""
+        return self.query("SELECT m.id, m.room, m.sender, m.text, m.ts, m.file_id FROM stars s "
+                          "JOIN messages m ON m.id = s.message_id WHERE s.user = ? ORDER BY s.rowid DESC LIMIT ?",
+                          (user, limit))
 
     # ---- emoji reactions ----
     def toggle_reaction(self, msg_id, user, emoji):
